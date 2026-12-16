@@ -172,10 +172,6 @@ async function loadHistory(peer) {
   }
 }
 function fmtTime(ts) { return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
-function fmtFull(ts) {
-  return new Date(ts).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short',
-    year: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
 let lastDayKey = null;
 function dayKey(ts) { const d = new Date(ts); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); }
 function fmtDaySep(ts) {
@@ -345,6 +341,7 @@ function refreshOutgoingStatus() {
     else meta.textContent = 'Delivered';
   }
 }
+const REPLY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
 function addBubble(m, mine) {
   maybeDateSeparator(m.created_at);
   const row = document.createElement('div');
@@ -354,7 +351,6 @@ function addBubble(m, mine) {
   if (cid) row.dataset.clientId = cid;
   if (mine) row.dataset.status = m.seen_at ? 'seen' : m.id ? 'delivered' : 'sending';
   row.dataset.ts = m.created_at;
-  row.title = fmtFull(m.created_at);
   if (m.id) msgStore.set(m.id, { ...m, sender: m.sender || (mine ? me : active) });
   const inner = document.createElement('div'); inner.className = 'row-inner';
   row.appendChild(inner);
@@ -388,17 +384,14 @@ function addBubble(m, mine) {
   }
   // Status (Delivered/Seen/Sending) is monotonic: refreshOutgoingStatus
   // fills this only on the last outgoing row. Time stays hidden in the
-  // right column until swipe/hold reveals it, iMessage-style.
+  // right column until swipe-left reveals it, iMessage-style.
   const meta = document.createElement('div'); meta.className = 'meta';
   inner.appendChild(meta);
-  const full = document.createElement('div'); full.className = 'full-ts';
-  full.textContent = fmtFull(m.created_at);
-  inner.appendChild(full);
   const rIcon = document.createElement('div'); rIcon.className = 'reply-icon';
-  rIcon.textContent = '↩'; rIcon.setAttribute('aria-hidden', 'true');
+  rIcon.innerHTML = REPLY_SVG; rIcon.setAttribute('aria-hidden', 'true');
   row.appendChild(rIcon);
   const rBtn = document.createElement('button'); rBtn.className = 'reply-btn';
-  rBtn.textContent = '↩'; rBtn.title = 'Reply'; rBtn.setAttribute('aria-label', 'Reply');
+  rBtn.innerHTML = REPLY_SVG; rBtn.title = 'Reply'; rBtn.setAttribute('aria-label', 'Reply');
   rBtn.onclick = e => { e.stopPropagation(); startReply(msgStore.get(Number(row.dataset.id))); };
   row.appendChild(rBtn);
   const ts = document.createElement('div'); ts.className = 'ts';
@@ -410,9 +403,9 @@ function addBubble(m, mine) {
   return row;
 }
 
-// ----- iMessage-style timestamps: hidden right column, revealed by
-// dragging the conversation left or press-and-hold; springs back on
-// release. Laptop: drag left, hold, or hover the right edge.
+// ----- iMessage-style timestamps: hidden right column, revealed only
+// by dragging/swiping the conversation left; springs back on release.
+// Tap/click, press-and-hold and hover do NOT reveal timestamps.
 // Transform/opacity only — no layout work while dragging. -----
 const REVEAL_MAX = 68;
 let revealPx = 0, revealRaf = null, revealVel = 0;
@@ -439,33 +432,15 @@ function animateReveal(target) {
 }
 (function initTimestampGesture() {
   const el = $('#messages');
-  let drag = null, holdTimer = null, hoverReveal = false, suppressClickUntil = 0;
-  const clearHold = () => { if (holdTimer) clearTimeout(holdTimer); holdTimer = null; };
+  let drag = null, suppressClickUntil = 0;
   el.addEventListener('pointerdown', e => {
     if (e.button !== undefined && e.button !== 0) return;
     cancelAnimationFrame(revealRaf); revealVel = 0;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: null, held: false,
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: null,
       row: e.target.closest('.row'), dx: 0, replyArmed: false };
-    clearHold();
-    holdTimer = setTimeout(() => {
-      if (drag && !drag.mode) {
-        drag.held = true; drag.mode = 'hold';
-        suppressClickUntil = Date.now() + 400;
-        if (navigator.vibrate) navigator.vibrate(8);
-        animateReveal(REVEAL_MAX);
-      }
-    }, 450);
   });
   el.addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.id) {
-      // laptop: hovering the right edge peeks the timestamp column
-      if (e.pointerType === 'mouse' && !drag) {
-        const rect = el.getBoundingClientRect();
-        if (e.clientX > rect.right - 26 && !hoverReveal) { hoverReveal = true; animateReveal(REVEAL_MAX); }
-        else if (e.clientX < rect.right - 110 && hoverReveal) { hoverReveal = false; animateReveal(0); }
-      }
-      return;
-    }
+    if (!drag || e.pointerId !== drag.id) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.mode) {
       // Generous diagonal tolerance: horizontal-ish up to ~50 degrees
@@ -475,15 +450,14 @@ function animateReveal(target) {
         // left = hidden timestamps (iMessage), right = reply (Instagram)
         drag.mode = dx < 0 ? 'reveal'
           : (drag.row?.dataset.id && !e.target.closest('button') ? 'reply' : 'ignore');
-        clearHold();
         if (drag.mode === 'reveal' || drag.mode === 'reply') {
           try { el.setPointerCapture(e.pointerId); } catch {}
           el.classList.add('ts-dragging');
           if (drag.mode === 'reply') drag.row.classList.add('swipe-replying');
         }
-      } else if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx) * 1.5) { drag.mode = 'scroll'; clearHold(); }
+      } else if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx) * 1.5) { drag.mode = 'scroll'; }
     }
-    if (drag.mode === 'reveal' || drag.held) {
+    if (drag.mode === 'reveal') {
       e.preventDefault();
       setReveal(Math.max(0, -dx - 6)); // proportional, no threshold jump
       if (-dx > 8) suppressClickUntil = Date.now() + 400;
@@ -505,10 +479,9 @@ function animateReveal(target) {
   });
   const endDrag = e => {
     if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
-    clearHold();
     el.classList.remove('ts-dragging');
     const finished = drag;
-    drag = null; hoverReveal = false;
+    drag = null;
     animateReveal(0); // spring back, iMessage-style
     if (finished.mode === 'reply' && finished.row) {
       const row = finished.row;
@@ -525,29 +498,20 @@ function animateReveal(target) {
   };
   el.addEventListener('pointerup', endDrag);
   el.addEventListener('pointercancel', endDrag);
-  el.addEventListener('pointerleave', e => {
-    if (e.pointerType === 'mouse' && hoverReveal && !drag) { hoverReveal = false; animateReveal(0); }
-  });
   el.addEventListener('contextmenu', e => {
-    if (drag?.held || Date.now() < suppressClickUntil) e.preventDefault();
+    if (Date.now() < suppressClickUntil) e.preventDefault();
   });
-  // Tap/click a message: toggle its full date + time under the bubble.
+  // Double-click a message (laptop): reply. Single tap/click does
+  // nothing to timestamps — swipe-left is the only timestamp reveal.
   el.addEventListener('dblclick', e => {
     const row = e.target.closest('.row');
     if (!row || e.target.closest('a, video, iframe, button, .quote')) return;
-    row.classList.remove('show-full');
     startReply(msgStore.get(Number(row.dataset.id)));
   });
   el.addEventListener('click', e => {
     if (Date.now() < suppressClickUntil) return;
     const quote = e.target.closest('.quote');
-    if (quote) { jumpToOriginal(quote.dataset.replyTo); return; }
-    if (e.target.closest('a, video, iframe, button')) return;
-    const row = e.target.closest('.row');
-    if (!row) return;
-    const was = row.classList.contains('show-full');
-    el.querySelectorAll('.row.show-full').forEach(r => r.classList.remove('show-full'));
-    if (!was) row.classList.add('show-full');
+    if (quote) jumpToOriginal(quote.dataset.replyTo);
   });
 })();
 
@@ -613,9 +577,7 @@ function connect() {
       msgStore.set(m.id, { ...m, sender: me });
       if (row) { row.dataset.id = m.id; row.dataset.ts = m.created_at;
         if (!m.reply_to) { const q = row.querySelector('.quote'); if (q) q.remove(); }
-        row.title = fmtFull(m.created_at);
         row.querySelector('.ts').textContent = fmtTime(m.created_at);
-        row.querySelector('.full-ts').textContent = fmtFull(m.created_at);
         if (row.dataset.status !== 'seen') row.dataset.status = 'delivered';
         const t0 = sentAt.get(String(m.clientId));
         const ackMs = t0 ? Math.max(1, Math.round(performance.now() - t0)) : null;

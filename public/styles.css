@@ -35,10 +35,8 @@ header{display:flex;align-items:center;gap:6px;padding:calc(10px + env(safe-area
 .row-inner{display:flex;flex-direction:column;max-width:min(76%,560px);transform:translateX(calc(-1 * var(--reveal)))}
 .row.me .row-inner{margin-left:auto;align-items:flex-end}
 .row.them .row-inner{align-items:flex-start}
-/* hidden right timestamp column — revealed by swipe/hold, iMessage-style */
+/* hidden right timestamp column — revealed by swipe-left only, iMessage-style */
 .ts{position:absolute;right:0;top:50%;width:64px;text-align:right;font-size:11px;color:var(--muted);white-space:nowrap;pointer-events:none;opacity:var(--ts-opacity);transform:translateY(-50%) translateX(calc(14px * (1 - var(--ts-opacity))))}
-.full-ts{display:none;font-size:11px;color:var(--muted);margin:1px 6px 6px}
-.row.show-full .full-ts{display:block}
 .date-sep{align-self:center;text-align:center;font-size:12px;font-weight:600;color:var(--muted);margin:16px 0 10px;transform:translateX(calc(-0.5 * var(--reveal)))}
 .bubble{padding:9px 14px;border-radius:20px;font-size:17px;line-height:1.35;word-break:break-word;white-space:pre-wrap}
 .me .bubble{background:var(--accent);color:#fff;border-bottom-right-radius:5px}
@@ -112,8 +110,10 @@ header{display:flex;align-items:center;gap:6px;padding:calc(10px + env(safe-area
 .row .bubble,.row .media-wrap,.row .link-card,.row .yt-wrap{position:relative;z-index:1}
 .row.reply-flash .bubble,.row.reply-flash .media-wrap{animation:replyFlash 1.2s ease}
 @keyframes replyFlash{0%,35%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 65%,transparent)}100%{box-shadow:0 0 0 0 transparent}}
-.reply-icon{position:absolute;left:2px;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:50%;background:var(--panel);color:var(--muted);display:grid;place-items:center;font-size:16px;opacity:0;transform:scale(.6);pointer-events:none}
-.reply-btn{position:absolute;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:50%;border:0;background:var(--panel);color:var(--muted);font-size:15px;cursor:pointer;opacity:0;transition:opacity .15s;z-index:2}
+.reply-icon{position:absolute;left:2px;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:50%;background:var(--panel);color:var(--muted);display:grid;place-items:center;opacity:0;transform:scale(.6);pointer-events:none}
+.reply-btn{position:absolute;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:50%;border:0;background:var(--panel);color:var(--muted);cursor:pointer;opacity:0;transition:opacity .15s;z-index:2;display:grid;place-items:center;padding:0}
+.reply-icon svg{width:18px;height:18px;display:block}
+.reply-btn svg{width:16px;height:16px;display:block}
 .row.me .reply-btn{left:2px}.row.them .reply-btn{right:70px}
 @media(hover:hover){.row:hover .reply-btn{opacity:1}}
 .row.swipe-replying .row-inner{transition:none}

@@ -206,8 +206,11 @@ function wsClient(cookie) {
     // --- iMessage-style timestamps (static UI checks) ---
     const appJs = await (await fetch(BASE + '/app.js')).text();
     const css = await (await fetch(BASE + '/styles.css')).text();
-    check('timestamp swipe/hold gesture present', appJs.includes('initTimestampGesture') && appJs.includes('animateReveal(0)'));
-    check('tap message shows full date+time', appJs.includes('show-full') && appJs.includes('fmtFull'));
+    check('timestamp swipe-left gesture present', appJs.includes('initTimestampGesture') && appJs.includes('animateReveal(0)') && appJs.includes("drag.mode = dx < 0 ? 'reveal'"));
+    check('tap/click/hold/hover do NOT reveal timestamp, swipe-left only',
+      !appJs.includes('show-full') && !appJs.includes('full-ts') && !appJs.includes('fmtFull') &&
+      !appJs.includes('holdTimer') && !appJs.includes('hoverReveal') &&
+      !css.includes('.full-ts') && !css.includes('show-full'));
     check('date separators present', appJs.includes('maybeDateSeparator') && css.includes('.date-sep'));
     check('hidden right timestamp column', css.includes('--reveal') && css.includes('opacity:var(--ts-opacity)'));
     check('history carries created_at for timestamps', hist.messages.every(m => !!m.created_at));
@@ -219,6 +222,10 @@ function wsClient(cookie) {
     check('dim transparent quote block styled', css.includes('.quote{') && css.includes('opacity:.72'));
     check('tap quote jumps to original', appJs.includes('jumpToOriginal') && appJs.includes('reply-flash'));
     check('hover reply button + double-click (laptop)', appJs.includes('reply-btn') && appJs.includes('dblclick'));
+    check('swipe-right reply icon is clean SVG arrow, no emoji/text arrow',
+      appJs.includes('REPLY_SVG') && appJs.includes('rIcon.innerHTML = REPLY_SVG') &&
+      appJs.includes('stroke="currentColor"') && !appJs.includes('↩') &&
+      css.includes('.reply-icon svg{width:18px;height:18px'));
     // --- split deploy: CORS, cookie scope, runtime config ---
     const pre = await fetch(BASE + '/api/login', { method: 'OPTIONS',
       headers: { Origin: 'https://zr9k.in', 'Access-Control-Request-Method': 'POST',
@@ -331,9 +338,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=11 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v11'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=11') && html.includes('/app.js?v=11'));
+    check('cache bust: SW version + asset ?v=12 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v12'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=12') && html.includes('/app.js?v=12') && html.includes('/config.js?v=12'));
     check('clean SVG call/video icons, no emoji icons',
       html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
       (html.match(/<svg /g) || []).length >= 7 &&
