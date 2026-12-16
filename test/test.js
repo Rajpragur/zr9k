@@ -289,6 +289,22 @@ function wsClient(cookie) {
       css.includes('.row{touch-action:pan-y}'));
     check('PWA standalone + interactive-widget viewport',
       html.includes('interactive-widget=resizes-content') && html.includes('mobile-web-app-capable'));
+    // --- iOS keyboard: composer-at-top bug (visualViewport offset) ---
+    check('iOS kb: app translated by visualViewport.offsetTop',
+      appJs.includes("setProperty('--app-offset'") && appJs.includes('vv.offsetTop') &&
+      css.includes('transform:translateY(var(--app-offset,0px))'));
+    check('iOS kb: visualViewport scroll listener (pan without resize)',
+      appJs.includes("visualViewport.addEventListener('scroll', syncAppHeight)") &&
+      appJs.includes("visualViewport.addEventListener('resize', syncAppHeight)"));
+    check('iOS kb: body full height, only #app/#login sized to visual viewport',
+      css.includes('html,body{height:100%}') &&
+      css.includes('#login,#app{height:100dvh;height:var(--app-height,100dvh);'));
+    check('iOS kb: kb-open drops double safe-area padding',
+      appJs.includes("classList.toggle('kb-open'") && css.includes('.kb-open #composer{padding-bottom:8px}'));
+    const swJs = await (await fetch(BASE + '/sw.js')).text();
+    check('cache bust: SW version + asset ?v=6 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v6'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=6') && html.includes('/app.js?v=6'));
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();

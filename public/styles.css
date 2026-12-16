@@ -267,3 +267,23 @@ header{padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px;min-h
   .spinner{animation-duration:1.6s}
   .tab,.icon-btn,#send{transition:none}
 }
+
+/* ===== iOS keyboard fix: app covers the *visual* viewport exactly =====
+   body stays fixed to the layout viewport at full height; #login/#app are
+   sized to visualViewport.height and translated by visualViewport.offsetTop
+   (set from app.js). Without the translate, Safari's keyboard pan leaves
+   only the composer visible at the top of the screen. */
+html,body{height:100%}
+body{height:100%}
+#login,#app{height:100dvh;height:var(--app-height,100dvh);
+  transform:translateY(var(--app-offset,0px));will-change:transform}
+#callOverlay{height:100dvh;height:var(--app-height,100dvh);
+  transform:translateY(var(--app-offset,0px))}
+#lightbox{height:var(--app-height,100dvh);
+  transform:translateY(var(--app-offset,0px))}
+/* Keyboard open: visible top is below the status bar and composer bottom is
+   above the keyboard accessory bar, so safe-area padding would double-count. */
+.kb-open header{padding-top:6px}
+.kb-open .side-head{padding-top:10px}
+.kb-open #composer{padding-bottom:8px}
+.kb-open #login{padding-top:20px;padding-bottom:20px}

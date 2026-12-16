@@ -1,27 +1,47 @@
 'use strict';
 const $ = s => document.querySelector(s);
-// Mobile keyboard / browser-chrome resize: track visual viewport so the
-// composer stays glued above the keyboard instead of being pushed off-screen.
-let appHeightRaf = 0;
+// Mobile keyboard / browser-chrome resize: track the *visual* viewport.
+// iOS Safari bug this fixes: keyboard opens -> visualViewport.height shrinks
+// AND Safari pans the visual viewport down (offsetTop > 0) to reveal the
+// focused input, while the layout viewport / position:fixed body stay put.
+// Sizing the app to vv.height alone leaves it anchored at layout y=0, so
+// only its bottom strip (the composer) is inside the panned visual viewport
+// -> composer appears at the TOP of the screen, header/messages off-screen.
+// Fix: size to vv.height AND translateY(vv.offsetTop) so the app exactly
+// covers the visible region [offsetTop, offsetTop + height]: header at the
+// visible top, composer glued just above keyboard + accessory bar.
+let lastAppH = 0, lastAppOffset = -1;
 function syncAppHeight() {
-  if (appHeightRaf) return;
-  appHeightRaf = requestAnimationFrame(() => {
-    appHeightRaf = 0;
-    const vv = window.visualViewport;
-    const h = vv ? vv.height : window.innerHeight;
+  const vv = window.visualViewport;
+  const h = Math.round(vv ? vv.height : window.innerHeight);
+  const offset = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
+  if (h === lastAppH && offset === lastAppOffset) return;
+  const shrank = lastAppH && h < lastAppH - 40;
+  lastAppH = h; lastAppOffset = offset;
+  const root = document.documentElement;
+  root.style.setProperty('--app-height', h + 'px');
+  root.style.setProperty('--app-offset', offset + 'px');
+  // Keyboard open: drop home-indicator/status safe-area padding so the
+  // composer sits flush above the keyboard accessory bar, header flush top.
+  root.classList.toggle('kb-open', window.innerHeight - h > 80);
+  if (shrank) { // keyboard opening: stay pinned to latest message
     const el = document.querySelector('#messages');
-    const wasNear = el && el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-    document.documentElement.style.setProperty('--app-height', Math.round(h) + 'px');
-    // Keyboard opening shrinks the viewport: stay pinned to latest message.
-    if (wasNear) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
-  });
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 260)
+      requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+  }
 }
 syncAppHeight();
 if (window.visualViewport) {
+  // 'scroll' is essential: offsetTop changes as Safari pans, often with
+  // no resize event. Applied synchronously (no rAF gate) to avoid lag/jump.
   window.visualViewport.addEventListener('resize', syncAppHeight);
+  window.visualViewport.addEventListener('scroll', syncAppHeight);
 }
 window.addEventListener('resize', syncAppHeight);
-window.addEventListener('orientationchange', () => setTimeout(syncAppHeight, 120));
+window.addEventListener('orientationchange', () => { syncAppHeight(); setTimeout(syncAppHeight, 120); setTimeout(syncAppHeight, 350); });
+// Keyboard animation settles over ~300ms; re-sync through it.
+document.addEventListener('focusin', () => { syncAppHeight(); setTimeout(syncAppHeight, 100); setTimeout(syncAppHeight, 320); });
+document.addEventListener('focusout', () => { setTimeout(syncAppHeight, 60); setTimeout(syncAppHeight, 320); });
 // Split deploy runtime config (see public/config.js + DEPLOY.md).
 // Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
 // On qx7m.chat (Vercel) it auto-points at api.qx7m.chat (AWS Mumbai).
