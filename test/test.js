@@ -17,7 +17,8 @@ function hash(pw) {
 const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DB_PATH: dbPath,
   SESSION_SECRET: 'test-secret-test-secret-123456',
   RAJ_PASSWORD_HASH: hash('raj-test-pw'), PRAKHAR_PASSWORD_HASH: hash('prakhar-test-pw'),
-  MANYA_PASSWORD_HASH: hash('manya-test-pw'), GIPHY_API_KEY: '' };
+  MANYA_PASSWORD_HASH: hash('manya-test-pw'), GIPHY_API_KEY: '',
+  FRONTEND_ORIGIN: 'https://qx7m.chat', COOKIE_DOMAIN: '.qx7m.chat', COOKIE_SAMESITE: 'Lax' };
 delete env.GIPHY_API_KEY;
 
 let failures = 0;
@@ -218,6 +219,34 @@ function wsClient(cookie) {
     check('dim transparent quote block styled', css.includes('.quote{') && css.includes('opacity:.72'));
     check('tap quote jumps to original', appJs.includes('jumpToOriginal') && appJs.includes('reply-flash'));
     check('hover reply button + double-click (laptop)', appJs.includes('reply-btn') && appJs.includes('dblclick'));
+    // --- split deploy: CORS, cookie scope, runtime config ---
+    const pre = await fetch(BASE + '/api/login', { method: 'OPTIONS',
+      headers: { Origin: 'https://qx7m.chat', 'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type' } });
+    check('CORS preflight allowed origin (204 + credentials)', pre.status === 204 &&
+      pre.headers.get('access-control-allow-origin') === 'https://qx7m.chat' &&
+      pre.headers.get('access-control-allow-credentials') === 'true');
+    const preBad = await fetch(BASE + '/api/login', { method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'POST' } });
+    check('CORS preflight foreign origin blocked (403)', preBad.status === 403 &&
+      !preBad.headers.get('access-control-allow-origin'));
+    const corsGet = await fetch(BASE + '/healthz', { headers: { Origin: 'https://qx7m.chat' } });
+    check('CORS headers on API response for frontend origin',
+      corsGet.headers.get('access-control-allow-origin') === 'https://qx7m.chat');
+    const loginRaw = await fetch(BASE + '/api/login', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://qx7m.chat' },
+      body: JSON.stringify({ user: 'raj', password: 'raj-test-pw' }) });
+    const setCookie = loginRaw.headers.get('set-cookie') || '';
+    check('session cookie scoped Domain=.qx7m.chat SameSite=Lax',
+      setCookie.includes('Domain=.qx7m.chat') && setCookie.includes('SameSite=Lax') && setCookie.includes('HttpOnly'));
+    const configJs = await (await fetch(BASE + '/config.js')).text();
+    check('runtime config auto-points qx7m.chat at api.qx7m.chat',
+      configJs.includes('https://api.qx7m.chat') && configJs.includes('wss://api.qx7m.chat'));
+    check('frontend uses API_BASE/WS_BASE + credentials include',
+      appJs.includes('API_BASE') && appJs.includes('WS_BASE') && appJs.includes("credentials: 'include'") &&
+      appJs.includes('xhr.withCredentials = true'));
+    const vercel = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'vercel.json'), 'utf8'));
+    check('vercel.json serves public/ statically', vercel.outputDirectory === 'public');
 
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {

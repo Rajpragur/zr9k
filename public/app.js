@@ -1,5 +1,12 @@
 'use strict';
 const $ = s => document.querySelector(s);
+// Split deploy runtime config (see public/config.js + DEPLOY.md).
+// Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
+// On qx7m.chat (Vercel) it auto-points at api.qx7m.chat (AWS Mumbai).
+const CFG = window.RAJ_CHAT_CONFIG || {};
+const API_BASE = (CFG.apiBase || '').replace(/\/$/, '');
+const WS_BASE = (CFG.wsBase || '').replace(/\/$/, '');
+const api = p => API_BASE + p;
 const NAMES = { raj: 'Raj', prakhar: 'Prakhar', manya: 'Manya' };
 let me = null, peers = [], active = null, ws = null, iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
 let selectedUser = 'raj';
@@ -15,14 +22,14 @@ for (const u of Object.keys(NAMES)) {
   $('#userPick').appendChild(b);
 }
 async function login() {
-  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+  const r = await fetch(api('/api/login'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ user: selectedUser, password: $('#password').value }) });
   if (!r.ok) { $('#loginErr').textContent = 'Wrong password'; return; }
   start(await r.json());
 }
 $('#loginBtn').onclick = login;
 $('#password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
-$('#logout').onclick = async () => { await fetch('/api/logout', { method: 'POST' }); location.reload(); };
+$('#logout').onclick = async () => { await fetch(api('/api/logout'), { method: 'POST', credentials: 'include' }); location.reload(); };
 function start(info) {
   me = info.user; peers = info.peers; active = peers[0];
   if (info.iceServers) iceServers = info.iceServers;
@@ -52,7 +59,7 @@ function openChat(peer, focusMobile) {
 }
 $('#backBtn').onclick = () => $('#app').classList.remove('chat-open');
 async function loadHistory(peer) {
-  const r = await fetch('/api/history?peer=' + peer);
+  const r = await fetch(api('/api/history?peer=' + peer), { credentials: 'include' });
   if (!r.ok) return;
   const { messages } = await r.json();
   if (peer !== active) return;
@@ -116,7 +123,7 @@ function linkify(el, text) {
 }
 async function addLinkPreview(row, url) {
   try {
-    const r = await fetch('/api/link-preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    const r = await fetch(api('/api/link-preview'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
     if (!r.ok) return;
     const p = await r.json();
     if (p.youtubeId && /^[\w-]{6,}$/.test(p.youtubeId)) {
@@ -161,13 +168,13 @@ function quoteThumb(q) {
   // thumbnail for photo/gif, small video preview, icon for link/text
   if ((q.kind === 'image' || q.kind === 'gif') && (q.media_id || isGifUrl(String(q.text || '')))) {
     const img = document.createElement('img');
-    img.src = q.media_id ? '/api/media/' + q.media_id : q.text;
+    img.src = q.media_id ? api('/api/media/' + q.media_id) : q.text;
     img.alt = ''; img.loading = 'lazy';
     return img;
   }
   if (q.kind === 'video' && q.media_id) {
     const v = document.createElement('video');
-    v.src = '/api/media/' + q.media_id; v.muted = true; v.playsInline = true; v.preload = 'metadata';
+    v.src = api('/api/media/' + q.media_id); v.muted = true; v.playsInline = true; v.preload = 'metadata';
     return v;
   }
   if (/https?:\/\//.test(String(q.text || ''))) {
@@ -231,7 +238,7 @@ function addBubble(m, mine) {
   const kind = m.kind || 'text';
   if (kind === 'image' || kind === 'video' || kind === 'gif') {
     const wrap = document.createElement('div'); wrap.className = 'media-wrap';
-    const src = m.localUrl || (m.media_id ? '/api/media/' + m.media_id : m.text);
+    const src = m.localUrl || (m.media_id ? api('/api/media/' + m.media_id) : m.text);
     const el = document.createElement(kind === 'video' ? 'video' : 'img');
     el.src = src; el.loading = 'lazy';
     if (kind === 'video') { el.controls = true; el.playsInline = true; el.preload = 'metadata'; }
@@ -416,7 +423,7 @@ function animateReveal(target) {
 
 let reconnectMs = 500;
 function connect() {
-  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
   ws.onopen = () => { reconnectMs = 500; };
   ws.onclose = () => { setTimeout(connect, reconnectMs); reconnectMs = Math.min(reconnectMs * 2, 8000); };
   ws.onmessage = ev => {
@@ -495,8 +502,9 @@ function uploadFile(file) {
   scrollAfterSend(!!reply, wasAtBottom);
   cancelReply();
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', `/api/upload?to=${active}&clientId=${clientId}` +
+  xhr.open('POST', api(`/api/upload?to=${active}&clientId=${clientId}`) +
     (reply ? `&replyTo=${reply.id}` : ''));
+  xhr.withCredentials = true;
   xhr.setRequestHeader('Content-Type', file.type);
   xhr.setRequestHeader('X-Filename', file.name || 'media');
   xhr.upload.onprogress = e => {
@@ -527,7 +535,7 @@ let gifTimer = null;
 async function loadGifs(q) {
   $('#gifMsg').textContent = 'Loading…'; $('#gifGrid').innerHTML = '';
   try {
-    const r = await fetch(q ? '/api/gif/search?q=' + encodeURIComponent(q) : '/api/gif/trending');
+    const r = await fetch(api(q ? '/api/gif/search?q=' + encodeURIComponent(q) : '/api/gif/trending'), { credentials: 'include' });
     const data = await r.json();
     if (!r.ok) { $('#gifMsg').textContent = data.error || 'GIFs unavailable'; return; }
     $('#gifMsg').textContent = data.gifs.length ? '' : 'No GIFs found';
@@ -554,7 +562,7 @@ function notify(m) {
     new Notification(NAMES[m.from], { body: m.kind === 'text' ? m.text : '📷 Media', icon: '/icon.svg' });
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-fetch('/api/me').then(async r => { if (r.ok) start(await r.json()); });
+fetch(api('/api/me'), { credentials: 'include' }).then(async r => { if (r.ok) start(await r.json()); });
 
 // ----- WebRTC 1:1 voice/video calls (signaling over WebSocket) -----
 let pc = null, localStream = null, callPeer = null, callId = null, callVideo = false;

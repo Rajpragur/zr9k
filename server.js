@@ -23,6 +23,28 @@ const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'chat.db');
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(path.dirname(DB_PATH), 'uploads');
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const COOKIE_SECURE = process.env.COOKIE_SECURE === '1';
+// Split deploy (Vercel frontend + AWS backend): comma-separated exact origins
+// allowed for credentialed CORS, e.g. FRONTEND_ORIGIN=https://qx7m.chat
+const FRONTEND_ORIGINS = (process.env.FRONTEND_ORIGIN || '').split(',').map(x => x.trim()).filter(Boolean);
+// Cookie scope: COOKIE_DOMAIN=.qx7m.chat lets the session cookie set via
+// api.qx7m.chat also be sent from qx7m.chat (same-site subdomains, Lax OK).
+// COOKIE_SAMESITE=None (+ COOKIE_SECURE=1) only for true cross-site frontends
+// such as a *.vercel.app preview URL.
+const COOKIE_DOMAIN = process.env.COOKIE_DOMAIN || '';
+const COOKIE_SAMESITE = ['Lax','Strict','None'].includes(process.env.COOKIE_SAMESITE) ? process.env.COOKIE_SAMESITE : 'Lax';
+function cookieAttrs(maxAge) {
+  const secure = COOKIE_SECURE || COOKIE_SAMESITE === 'None';
+  return `HttpOnly; Path=/; SameSite=${COOKIE_SAMESITE}; Max-Age=${maxAge}` +
+    (COOKIE_DOMAIN ? `; Domain=${COOKIE_DOMAIN}` : '') + (secure ? '; Secure' : '');
+}
+function applyCors(req, res) {
+  const origin = req.headers.origin;
+  if (!origin || !FRONTEND_ORIGINS.includes(origin)) return false;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Credentials', 'true');
+  res.setHeader('Vary', 'Origin');
+  return true;
+}
 const MAX_IMAGE = Number(process.env.MAX_IMAGE_MB || 15) * 1024 * 1024;
 const MAX_VIDEO = Number(process.env.MAX_VIDEO_MB || 100) * 1024 * 1024;
 if (!SESSION_SECRET || SESSION_SECRET.length < 16) { console.error('FATAL: set SESSION_SECRET (>=16 chars) in .env'); process.exit(1); }
@@ -372,16 +394,27 @@ function iceServers() {
 }
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  applyCors(req, res);
+  if (req.method === 'OPTIONS') {
+    if (req.headers.origin && FRONTEND_ORIGINS.includes(req.headers.origin)) {
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Filename, Range');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      res.writeHead(204); return res.end();
+    }
+    res.writeHead(403); return res.end();
+  }
   try {
     if (url.pathname === '/api/login' && req.method === 'POST') {
       const { user, password } = await readBody(req);
       const u = String(user || '').toLowerCase();
       if (!USERS[u] || !verifyPassword(u, String(password || ''))) return json(res, 401, { error: 'Wrong user or password' });
       return json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers() },
-        { 'Set-Cookie': `session=${signSession(u)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}${COOKIE_SECURE ? '; Secure' : ''}` });
+        { 'Set-Cookie': `session=${signSession(u)}; ${cookieAttrs(30 * 86400)}` });
     }
     if (url.pathname === '/api/logout' && req.method === 'POST')
-      return json(res, 200, { ok: true }, { 'Set-Cookie': 'session=; HttpOnly; Path=/; Max-Age=0' });
+      return json(res, 200, { ok: true }, { 'Set-Cookie': `session=; ${cookieAttrs(0)}` });
     if (url.pathname === '/api/me') {
       const u = parseSession(req);
       return u ? json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers(),
@@ -419,6 +452,14 @@ const server = http.createServer(async (req, res) => {
   } catch (e) { json(res, 500, { error: 'server error' }); }
 });
 server.on('upgrade', (req, socket, head) => {
+  // Browser WS always sends Origin. When FRONTEND_ORIGIN is configured,
+  // only those origins (or same-host, for all-on-AWS mode) may upgrade.
+  const origin = req.headers.origin;
+  if (origin && FRONTEND_ORIGINS.length &&
+      !FRONTEND_ORIGINS.includes(origin) &&
+      origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}`) {
+    socket.destroy(); return;
+  }
   const user = parseSession(req);
   if (!user || !req.headers['sec-websocket-key']) { socket.destroy(); return; }
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
