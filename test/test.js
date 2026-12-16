@@ -164,6 +164,16 @@ function wsClient(cookie) {
       body: Buffer.from('GIF89a123456') });
     check('GIF file upload ok (kind gif)', gifUp.status === 200 && (await gifUp.json()).message.kind === 'gif');
 
+
+    // --- iMessage-style timestamps (static UI checks) ---
+    const appJs = await (await fetch(BASE + '/app.js')).text();
+    const css = await (await fetch(BASE + '/styles.css')).text();
+    check('timestamp swipe/hold gesture present', appJs.includes('initTimestampGesture') && appJs.includes('animateReveal(0)'));
+    check('tap message shows full date+time', appJs.includes('show-full') && appJs.includes('fmtFull'));
+    check('date separators present', appJs.includes('maybeDateSeparator') && css.includes('.date-sep'));
+    check('hidden right timestamp column', css.includes('--reveal') && css.includes('opacity:var(--ts-opacity)'));
+    check('history carries created_at for timestamps', hist.messages.every(m => !!m.created_at));
+
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();

@@ -54,12 +54,36 @@ async function loadHistory(peer) {
   if (!r.ok) return;
   const { messages } = await r.json();
   if (peer !== active) return;
-  $('#messages').innerHTML = '';
+  $('#messages').innerHTML = ''; lastDayKey = null; setReveal(0);
   let lastId = 0;
   for (const m of messages) { addBubble(m, m.sender === me); lastId = Math.max(lastId, m.id); }
   scrollDown(); markSeen(peer, lastId);
 }
 function fmtTime(ts) { return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+function fmtFull(ts) {
+  return new Date(ts).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short',
+    year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+let lastDayKey = null;
+function dayKey(ts) { const d = new Date(ts); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); }
+function fmtDaySep(ts) {
+  const d = new Date(ts), now = new Date();
+  const startOf = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((startOf(now) - startOf(d)) / 86400000);
+  const date = d.toLocaleDateString([], { day: 'numeric', month: 'short',
+    ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  if (diffDays === 0) return 'Today · ' + date;
+  if (diffDays === 1) return 'Yesterday · ' + date;
+  return d.toLocaleDateString([], { weekday: 'short' }) + ' · ' + date;
+}
+function maybeDateSeparator(ts) {
+  const key = dayKey(ts);
+  if (key === lastDayKey) return;
+  lastDayKey = key;
+  const sep = document.createElement('div');
+  sep.className = 'date-sep'; sep.textContent = fmtDaySep(ts);
+  $('#messages').appendChild(sep);
+}
 function scrollDown() { const el = $('#messages'); el.scrollTop = el.scrollHeight; }
 function markSeen(peer, upToId) {
   if (!upToId || (seenUpTo[peer] || 0) >= upToId) return;
@@ -88,7 +112,7 @@ async function addLinkPreview(row, url) {
       const f = document.createElement('iframe');
       f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(p.youtubeId);
       f.allow = 'accelerometer; autoplay; encrypted-media; picture-in-picture'; f.allowFullscreen = true; f.loading = 'lazy';
-      wrap.appendChild(f); row.insertBefore(wrap, row.querySelector('.meta')); scrollDown(); return;
+      wrap.appendChild(f); row.querySelector('.row-inner').insertBefore(wrap, row.querySelector('.meta')); scrollDown(); return;
     }
     const card = document.createElement('a');
     card.className = 'link-card'; card.href = p.url; card.target = '_blank'; card.rel = 'noopener noreferrer';
@@ -99,7 +123,7 @@ async function addLinkPreview(row, url) {
     if (p.description) { const d = document.createElement('div'); d.className = 'lc-desc'; d.textContent = p.description; body.appendChild(d); }
     const dom = document.createElement('div'); dom.className = 'lc-domain'; dom.textContent = p.domain; body.appendChild(dom);
     card.appendChild(body);
-    row.insertBefore(card, row.querySelector('.meta')); scrollDown();
+    row.querySelector('.row-inner').insertBefore(card, row.querySelector('.meta')); scrollDown();
   } catch {}
 }
 function openLightbox(kind, src) {
@@ -111,11 +135,16 @@ function openLightbox(kind, src) {
 $('#lightboxClose').onclick = () => { $('#lightbox').hidden = true; $('#lightboxBody').innerHTML = ''; };
 $('#lightbox').addEventListener('click', e => { if (e.target.id === 'lightbox') $('#lightboxClose').click(); });
 function addBubble(m, mine) {
+  maybeDateSeparator(m.created_at);
   const row = document.createElement('div');
   row.className = 'row ' + (mine ? 'me' : 'them');
   if (m.id) row.dataset.id = m.id;
   const cid = m.clientId || m.client_id;
   if (cid) row.dataset.clientId = cid;
+  row.dataset.ts = m.created_at;
+  row.title = fmtFull(m.created_at);
+  const inner = document.createElement('div'); inner.className = 'row-inner';
+  row.appendChild(inner);
   const kind = m.kind || 'text';
   if (kind === 'image' || kind === 'video' || kind === 'gif') {
     const wrap = document.createElement('div'); wrap.className = 'media-wrap';
@@ -127,26 +156,134 @@ function addBubble(m, mine) {
     wrap.appendChild(el);
     if (m.uploading) { const bar = document.createElement('div'); bar.className = 'upload-bar'; wrap.appendChild(bar); }
     wrap.onclick = e => { if (kind !== 'video') openLightbox('image', src); };
-    row.appendChild(wrap);
-    if (m.text && kind !== 'gif') { const cap = document.createElement('div'); cap.className = 'caption'; linkify(cap, m.text); row.appendChild(cap); }
+    inner.appendChild(wrap);
+    if (m.text && kind !== 'gif') { const cap = document.createElement('div'); cap.className = 'caption'; linkify(cap, m.text); inner.appendChild(cap); }
   } else if (m.text && isGifUrl(m.text.trim())) {
     const wrap = document.createElement('div'); wrap.className = 'media-wrap';
     const img = document.createElement('img'); img.src = m.text.trim(); img.loading = 'lazy'; img.onload = scrollDown;
     wrap.appendChild(img); wrap.onclick = () => openLightbox('image', img.src);
-    row.appendChild(wrap);
+    inner.appendChild(wrap);
   } else {
     const bubble = document.createElement('div'); bubble.className = 'bubble';
     linkify(bubble, m.text || '');
-    row.appendChild(bubble);
+    inner.appendChild(bubble);
     const urls = (m.text || '').match(URL_RE);
     if (urls) addLinkPreview(row, urls[0]);
   }
+  // Status only (Delivered/Seen/Sending) — the time itself stays hidden
+  // in the right column until swipe/hold reveals it, iMessage-style.
   const meta = document.createElement('div'); meta.className = 'meta';
-  meta.textContent = fmtTime(m.created_at) + (mine ? (m.seen_at ? ' · Seen' : m.id ? ' · Delivered' : ' · Sending…') : '');
-  row.appendChild(meta);
+  meta.textContent = mine ? (m.seen_at ? 'Seen' : m.id ? 'Delivered' : 'Sending…') : '';
+  inner.appendChild(meta);
+  const full = document.createElement('div'); full.className = 'full-ts';
+  full.textContent = fmtFull(m.created_at);
+  inner.appendChild(full);
+  const ts = document.createElement('div'); ts.className = 'ts';
+  ts.textContent = fmtTime(m.created_at);
+  ts.setAttribute('aria-hidden', 'true');
+  row.appendChild(ts);
   $('#messages').appendChild(row);
   return row;
 }
+
+// ----- iMessage-style timestamps: hidden right column, revealed by
+// dragging the conversation left or press-and-hold; springs back on
+// release. Laptop: drag left, hold, or hover the right edge.
+// Transform/opacity only — no layout work while dragging. -----
+const REVEAL_MAX = 68;
+let revealPx = 0, revealRaf = null, revealVel = 0;
+function setReveal(px) {
+  revealPx = Math.max(0, Math.min(REVEAL_MAX + 10, px));
+  const el = $('#messages');
+  el.style.setProperty('--reveal', revealPx + 'px');
+  el.style.setProperty('--ts-opacity', String(Math.min(1, revealPx / REVEAL_MAX)));
+}
+function animateReveal(target) {
+  cancelAnimationFrame(revealRaf);
+  let last = performance.now();
+  const step = now => {
+    const dt = Math.min(0.032, (now - last) / 1000); last = now;
+    // spring: stiff, slightly under-damped for the iMessage settle
+    const force = (target - revealPx) * 320 - revealVel * 26;
+    revealVel += force * dt;
+    setReveal(revealPx + revealVel * dt);
+    if (Math.abs(target - revealPx) > 0.4 || Math.abs(revealVel) > 4) {
+      revealRaf = requestAnimationFrame(step);
+    } else { revealVel = 0; setReveal(target); }
+  };
+  revealRaf = requestAnimationFrame(step);
+}
+(function initTimestampGesture() {
+  const el = $('#messages');
+  let drag = null, holdTimer = null, hoverReveal = false, suppressClickUntil = 0;
+  const clearHold = () => { if (holdTimer) clearTimeout(holdTimer); holdTimer = null; };
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    cancelAnimationFrame(revealRaf); revealVel = 0;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: null, held: false };
+    clearHold();
+    holdTimer = setTimeout(() => {
+      if (drag && !drag.mode) {
+        drag.held = true; drag.mode = 'hold';
+        suppressClickUntil = Date.now() + 400;
+        if (navigator.vibrate) navigator.vibrate(8);
+        animateReveal(REVEAL_MAX);
+      }
+    }, 380);
+  });
+  el.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) {
+      // laptop: hovering the right edge peeks the timestamp column
+      if (e.pointerType === 'mouse' && !drag) {
+        const rect = el.getBoundingClientRect();
+        if (e.clientX > rect.right - 26 && !hoverReveal) { hoverReveal = true; animateReveal(REVEAL_MAX); }
+        else if (e.clientX < rect.right - 110 && hoverReveal) { hoverReveal = false; animateReveal(0); }
+      }
+      return;
+    }
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.mode) {
+      if (Math.abs(dx) > 9 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        drag.mode = dx < 0 ? 'reveal' : 'ignore';
+        clearHold();
+        if (drag.mode === 'reveal') {
+          try { el.setPointerCapture(e.pointerId); } catch {}
+          el.classList.add('ts-dragging');
+        }
+      } else if (Math.abs(dy) > 9) { drag.mode = 'scroll'; clearHold(); }
+    }
+    if (drag.mode === 'reveal' || drag.held) {
+      e.preventDefault();
+      setReveal(Math.max(0, -dx));
+      if (-dx > 8) suppressClickUntil = Date.now() + 400;
+    }
+  });
+  const endDrag = e => {
+    if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
+    clearHold();
+    el.classList.remove('ts-dragging');
+    drag = null; hoverReveal = false;
+    animateReveal(0); // spring back, iMessage-style
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  el.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'mouse' && hoverReveal && !drag) { hoverReveal = false; animateReveal(0); }
+  });
+  el.addEventListener('contextmenu', e => {
+    if (drag?.held || Date.now() < suppressClickUntil) e.preventDefault();
+  });
+  // Tap/click a message: toggle its full date + time under the bubble.
+  el.addEventListener('click', e => {
+    if (Date.now() < suppressClickUntil) return;
+    if (e.target.closest('a, video, iframe, button')) return;
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const was = row.classList.contains('show-full');
+    el.querySelectorAll('.row.show-full').forEach(r => r.classList.remove('show-full'));
+    if (!was) row.classList.add('show-full');
+  });
+})();
 
 let reconnectMs = 500;
 function connect() {
@@ -162,12 +299,17 @@ function connect() {
       notify(m);
     } else if (m.type === 'ack') {
       const row = document.querySelector(`[data-client-id="${CSS.escape(String(m.clientId))}"]`);
-      if (row) { row.dataset.id = m.id; row.querySelector('.meta').textContent = fmtTime(m.created_at) + ' · Delivered';
+      if (row) { row.dataset.id = m.id; row.dataset.ts = m.created_at;
+        row.title = fmtFull(m.created_at);
+        row.querySelector('.ts').textContent = fmtTime(m.created_at);
+        row.querySelector('.full-ts').textContent = fmtFull(m.created_at);
+        if (row.querySelector('.meta').textContent !== 'Seen')
+          row.querySelector('.meta').textContent = 'Delivered';
         const bar = row.querySelector('.upload-bar'); if (bar) bar.remove(); }
     } else if (m.type === 'seen') {
       document.querySelectorAll('.row.me').forEach(row => {
         if (Number(row.dataset.id) <= m.upToId)
-          row.querySelector('.meta').textContent = row.querySelector('.meta').textContent.replace(/·.*/, '· Seen');
+          row.querySelector('.meta').textContent = 'Seen';
       });
     } else if (m.type === 'typing' && m.from === active) {
       $('#typing').hidden = !m.typing;
