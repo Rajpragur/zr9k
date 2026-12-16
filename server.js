@@ -103,17 +103,20 @@ CREATE TABLE IF NOT EXISTS push_subscriptions(
   auth TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user);`);
 const cols = db.prepare('PRAGMA table_info(messages)').all().map(r => r.name);
-for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER'], ['reply_to', 'INTEGER']])
+for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER'], ['reply_to', 'INTEGER'], ['pinned_at', 'INTEGER'], ['pinned_by', 'TEXT'], ['deleted_at', 'INTEGER']])
   if (!cols.includes(c)) db.exec(`ALTER TABLE messages ADD COLUMN ${c} ${def}`);
 const insertMsg = db.prepare('INSERT INTO messages(sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
-const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 200`);
-const msgByIdStmt = db.prepare('SELECT id,sender,recipient,text,kind,media_id,mime,filename FROM messages WHERE id=?');
+const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 200`);
+const pinnedStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND pinned_at IS NOT NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY pinned_at ASC`);
+const msgByIdStmt = db.prepare('SELECT id,sender,recipient,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by,deleted_at FROM messages WHERE id=?');
+const pinStmt = db.prepare('UPDATE messages SET pinned_at=?, pinned_by=? WHERE id=? AND deleted_at IS NULL');
+const deleteStmt = db.prepare("UPDATE messages SET deleted_at=?, text='', pinned_at=NULL, pinned_by=NULL WHERE id=? AND sender=? AND deleted_at IS NULL");
 // Instagram-style reply quote: small dimmed snippet of the original.
 // Only ever built from a message in the SAME conversation, so a quote
 // can never leak text/media from the other tab.
 function quoteOf(row) {
   if (!row) return null;
-  let snippet = String(row.text || '').trim();
+  let snippet = row.deleted_at ? 'Deleted message' : String(row.text || '').trim();
   if (row.kind === 'image') snippet = snippet || 'Photo';
   else if (row.kind === 'video') snippet = snippet || 'Video';
   else if (row.kind === 'gif') snippet = 'GIF';
@@ -210,7 +213,7 @@ function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
     quote ? quote.id : null);
   const out = { type: 'message', id: Number(info.lastInsertRowid), from: sender, sender, to, recipient: to,
     clientId, client_id: clientId, text, kind, media_id: media?.id || null, mime: media?.mime || null,
-    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null,
+    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null, pinned_at: null, pinned_by: null,
     reply_to: quote ? quote.id : null, reply_quote: quote };
   sendTo(to, out);
   sendTo(sender, { ...out, type: 'ack' });
@@ -229,6 +232,29 @@ function handleWsMessage(user, msg) {
     const to = String(msg.to || ''), text = String(msg.text || '').slice(0, 4000).trim();
     if (!USERS[user].peers.includes(to) || !text) return;
     deliverMessage(user, to, msg.clientId, text, (msg.kind === 'gif' && isGifUrl(text)) ? 'gif' : 'text', null, msg.replyTo ?? msg.reply_to);
+  } else if (msg.type === 'pin') {
+    const row = msgByIdStmt.get(Number(msg.id || 0));
+    if (!row || row.deleted_at) return;
+    const peer = row.sender === user ? row.recipient : row.recipient === user ? row.sender : null;
+    if (!peer || !USERS[user].peers.includes(peer)) return;
+    const pinned = !!msg.pinned, now = pinned ? Date.now() : null;
+    pinStmt.run(now, pinned ? user : null, row.id);
+    const out = { type: 'pin', id: row.id, pinned, pinned_at: now, pinned_by: pinned ? user : null,
+      sender: row.sender, recipient: row.recipient, by: user };
+    sendTo(user, out); sendTo(peer, out);
+  } else if (msg.type === 'delete') {
+    const row = msgByIdStmt.get(Number(msg.id || 0));
+    // Delete-for-everyone, sender only. Peer/third-party deletes are dropped.
+    if (!row || row.deleted_at || row.sender !== user) return;
+    const peer = row.recipient;
+    if (!USERS[user].peers.includes(peer)) return;
+    deleteStmt.run(Date.now(), row.id, user);
+    if (row.media_id) {
+      const ext = MEDIA_TYPES[row.mime]?.ext;
+      if (ext) fs.rm(path.join(UPLOAD_DIR, row.media_id + '.' + ext), { force: true }, () => {});
+    }
+    const out = { type: 'delete', id: row.id, sender: row.sender, recipient: row.recipient, by: user };
+    sendTo(user, out); sendTo(peer, out);
   } else if (msg.type === 'typing') {
     const to = String(msg.to || '');
     if (USERS[user].peers.includes(to)) sendTo(to, { type: 'typing', from: user, typing: !!msg.typing });
@@ -331,7 +357,7 @@ function handleMedia(req, res, mediaId) {
   if (!user) return json(res, 401, { error: 'unauthorized' });
   if (!/^[a-f0-9]{32}$/.test(mediaId)) return json(res, 404, { error: 'not found' });
   const row = mediaStmt.get(mediaId);
-  if (!row || (row.sender !== user && row.recipient !== user)) return json(res, 403, { error: 'forbidden' });
+  if (!row || row.deleted_at || (row.sender !== user && row.recipient !== user)) return json(res, 403, { error: 'forbidden' });
   const ext = MEDIA_TYPES[row.mime]?.ext;
   const filePath = path.join(UPLOAD_DIR, mediaId + '.' + ext);
   if (!ext || !fs.existsSync(filePath)) return json(res, 404, { error: 'not found' });
@@ -485,9 +511,10 @@ const server = http.createServer(async (req, res) => {
       const u = parseSession(req), peer = url.searchParams.get('peer') || '';
       if (!u || !USERS[u].peers.includes(peer)) return json(res, 401, { error: 'unauthorized' });
       const messages = historyStmt.all(u, peer, peer, u).reverse();
-      for (const m of messages)
+      const pinned = pinnedStmt.all(u, peer, peer, u);
+      for (const m of [...messages, ...pinned])
         m.reply_quote = m.reply_to ? validReplyQuote(u, peer, m.reply_to) : null;
-      return json(res, 200, { messages });
+      return json(res, 200, { messages, pinned });
     }
     if (url.pathname === '/api/upload' && req.method === 'POST') return handleUpload(req, res, url);
     if (url.pathname.startsWith('/api/media/')) return handleMedia(req, res, url.pathname.slice(11));

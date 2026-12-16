@@ -139,7 +139,7 @@ function renderTabs() {
     ha.classList.toggle('is-online', !!online[active]); }
 }
 function openChat(peer, focusMobile) {
-  active = peer; unread[peer] = 0; cancelReply(); renderTabs(); loadHistory(peer);
+  active = peer; unread[peer] = 0; cancelReply(); closeMsgMenu(); renderTabs(); renderPinned(peer); loadHistory(peer);
   if (focusMobile) $('#app').classList.add('chat-open');
   if (window.innerWidth > 760) focusComposer();
 }
@@ -173,8 +173,10 @@ async function loadHistory(peer) {
   try {
     const r = await fetch(api('/api/history?peer=' + peer), { credentials: 'include' });
     if (!r.ok) return;
-    const { messages } = await r.json();
+    const { messages, pinned } = await r.json();
     historyCache[peer] = messages;
+    pinnedByPeer[peer] = pinned || messages.filter(m => m.pinned_at);
+    renderPinned(peer);
     if (peer !== active) { renderTabs(); return; }
     markSeen(peer, renderMessages(peer, messages));
     renderTabs();
@@ -363,6 +365,7 @@ function addBubble(m, mine) {
   if (cid) row.dataset.clientId = cid;
   if (mine) row.dataset.status = m.seen_at ? 'seen' : m.id ? 'delivered' : 'sending';
   row.dataset.ts = m.created_at;
+  if (m.pinned_at) row.classList.add('is-pinned');
   if (m.id) msgStore.set(m.id, { ...m, sender: m.sender || (mine ? me : active) });
   const inner = document.createElement('div'); inner.className = 'row-inner';
   row.appendChild(inner);
@@ -415,6 +418,143 @@ function addBubble(m, mine) {
   return row;
 }
 
+
+// ----- long-press message menu: Pin / Delete (iMessage-style) -----
+// Composer stays exactly where it is: opening, tapping outside, and
+// choosing an action never focus or blur the composer, so the keyboard
+// does not move. Backdrop/menu pointerdown is preventDefault-ed, which
+// keeps focus (and the iOS keyboard) on the composer throughout.
+const PIN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l1 7 3 3H5l3-3 1-7z"/></svg>';
+const TRASH_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6M14 11v6"/></svg>';
+const pinnedByPeer = {}; // peer -> [pinned messages, oldest first]
+let pinnedCycle = 0;
+function renderPinned(peer) {
+  const bar = $('#pinnedBar'); if (!bar) return;
+  const list = pinnedByPeer[peer] || [];
+  if (peer !== active || !list.length) { bar.hidden = true; return; }
+  const latest = list[list.length - 1];
+  const main = $('#pinnedMain');
+  main.innerHTML = '';
+  const icon = document.createElement('span'); icon.className = 'pin-icon'; icon.innerHTML = PIN_SVG;
+  const body = document.createElement('span'); body.className = 'pin-body';
+  const label = document.createElement('span'); label.className = 'pin-label';
+  label.textContent = list.length > 1 ? `Pinned · ${list.length}` : 'Pinned message';
+  const text = document.createElement('span'); text.className = 'pin-text';
+  text.textContent = quoteSnippet(latest) || 'Media';
+  body.append(label, text);
+  main.append(icon, body);
+  bar.hidden = false;
+}
+// Banner tap jumps to pinned messages (cycles newest -> oldest);
+// its ✕ unpins the latest. Neither moves the composer/keyboard.
+$('#pinnedMain')?.addEventListener('pointerdown', e => e.preventDefault());
+$('#pinnedMain')?.addEventListener('click', () => {
+  const list = pinnedByPeer[active] || [];
+  if (!list.length) return;
+  const m = list[(list.length - 1 - (pinnedCycle++ % list.length) + list.length) % list.length];
+  jumpToOriginal(m.id);
+});
+$('#pinnedUnpin')?.addEventListener('pointerdown', e => e.preventDefault());
+$('#pinnedUnpin')?.addEventListener('click', () => {
+  const list = pinnedByPeer[active] || [];
+  if (list.length) setPinned(list[list.length - 1], false);
+});
+function applyPinState(peer, m, pinned) {
+  const list = (pinnedByPeer[peer] ||= []);
+  const i = list.findIndex(x => x.id === m.id);
+  if (pinned && i < 0) list.push({ ...m, pinned_at: m.pinned_at || Date.now() });
+  if (!pinned && i >= 0) list.splice(i, 1);
+  const cached = (historyCache[peer] || []).find(x => x.id === m.id);
+  if (cached) cached.pinned_at = pinned ? (m.pinned_at || Date.now()) : null;
+  if (msgStore.has(m.id)) msgStore.get(m.id).pinned_at = pinned ? (m.pinned_at || Date.now()) : null;
+  if (peer === active) {
+    const row = document.querySelector(`.row[data-id="${CSS.escape(String(m.id))}"]`);
+    if (row) row.classList.toggle('is-pinned', pinned);
+    renderPinned(peer);
+  }
+}
+function setPinned(m, pinned) {
+  if (!m?.id) return;
+  applyPinState(active, m, pinned); // optimistic, server syncs peer
+  wsSendWhenReady(JSON.stringify({ type: 'pin', id: m.id, pinned }));
+}
+function deleteMessage(m) {
+  if (!m?.id || m.sender !== me) return;
+  removeMessageLocally(active, m.id); // optimistic, server syncs peer
+  wsSendWhenReady(JSON.stringify({ type: 'delete', id: m.id }));
+}
+function removeMessageLocally(peer, id) {
+  if (historyCache[peer]) historyCache[peer] = historyCache[peer].filter(x => x.id !== id);
+  applyPinState(peer, { id }, false);
+  msgStore.delete(id);
+  if (replyTarget?.id === id) cancelReply();
+  if (peer === active) {
+    document.querySelector(`.row[data-id="${CSS.escape(String(id))}"]`)?.remove();
+    refreshOutgoingStatus();
+    const last = (historyCache[peer] || []).at(-1);
+    if (last) preview[peer] = { text: quoteSnippet(last) || 'Media', ts: last.created_at };
+    else delete preview[peer];
+    renderTabs();
+  }
+}
+const msgMenuBackdrop = document.createElement('div');
+msgMenuBackdrop.id = 'msgMenuBackdrop'; msgMenuBackdrop.hidden = true;
+const msgMenu = document.createElement('div');
+msgMenu.id = 'msgMenu'; msgMenu.setAttribute('role', 'menu');
+msgMenuBackdrop.appendChild(msgMenu);
+document.body.appendChild(msgMenuBackdrop);
+let msgMenuRow = null;
+function closeMsgMenu() {
+  msgMenuBackdrop.hidden = true;
+  msgMenuRow?.classList.remove('menu-target');
+  msgMenuRow = null;
+}
+// Tap outside closes; preventDefault keeps composer focus/keyboard put.
+msgMenuBackdrop.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (e.target === msgMenuBackdrop) closeMsgMenu();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMsgMenu(); });
+function showMsgMenu(row, clientX, clientY) {
+  const m = msgStore.get(Number(row?.dataset.id));
+  if (!row || !m) return;
+  closeMsgMenu();
+  msgMenuRow = row; row.classList.add('menu-target');
+  const pinned = !!m.pinned_at || row.classList.contains('is-pinned');
+  msgMenu.innerHTML = '';
+  const addItem = (label, svg, cls, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'msg-menu-item ' + cls;
+    b.setAttribute('role', 'menuitem');
+    const s = document.createElement('span'); s.textContent = label;
+    const i = document.createElement('span'); i.className = 'msg-menu-icon'; i.innerHTML = svg;
+    b.append(s, i);
+    // No focus/blur of composer on press or choose: keyboard stays put.
+    b.addEventListener('pointerdown', e => e.preventDefault());
+    b.addEventListener('mousedown', e => e.preventDefault());
+    b.addEventListener('click', () => { closeMsgMenu(); fn(); });
+    msgMenu.appendChild(b);
+  };
+  addItem(pinned ? 'Unpin' : 'Pin', PIN_SVG, '', () => setPinned(m, !pinned));
+  if (m.sender === me)
+    addItem('Delete', TRASH_SVG, 'danger', () => deleteMessage(m));
+  msgMenuBackdrop.hidden = false;
+  // Position near the bubble, clamped inside the visual viewport.
+  const vv = window.visualViewport;
+  const vw = vv ? vv.width : window.innerWidth;
+  const vh = vv ? vv.height : window.innerHeight;
+  const rect = row.querySelector('.row-inner')?.getBoundingClientRect() || row.getBoundingClientRect();
+  const menuW = 230, menuH = msgMenu.offsetHeight || 104;
+  let x = clientX != null && clientX > 0 ? clientX - menuW / 2
+    : (row.classList.contains('me') ? rect.right - menuW : rect.left);
+  let y = rect.bottom + 8;
+  if (y + menuH > vh - 12) y = rect.top - menuH - 8;
+  x = Math.max(12, Math.min(x, vw - menuW - 12));
+  y = Math.max(12, Math.min(y, vh - menuH - 12));
+  msgMenu.style.left = x + 'px'; msgMenu.style.top = y + 'px';
+  if (navigator.vibrate) navigator.vibrate(10);
+}
+
 // ----- iMessage-style timestamps: hidden right column, revealed only
 // by dragging/swiping the conversation left; springs back on release.
 // Tap/click, press-and-hold and hover do NOT reveal timestamps.
@@ -444,16 +584,33 @@ function animateReveal(target) {
 }
 (function initTimestampGesture() {
   const el = $('#messages');
-  let drag = null, suppressClickUntil = 0;
+  let drag = null, suppressClickUntil = 0, menuTimer = null;
+  const cancelMenuTimer = () => { clearTimeout(menuTimer); menuTimer = null; };
   el.addEventListener('pointerdown', e => {
     if (e.button !== undefined && e.button !== 0) return;
     cancelAnimationFrame(revealRaf); revealVel = 0;
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: null,
       row: e.target.closest('.row'), dx: 0, replyArmed: false };
+    // Hold a message -> Pin/Delete dropdown. Composer is untouched:
+    // no focus/blur here, so it (and the keyboard) stays where it is.
+    cancelMenuTimer();
+    if (drag.row?.dataset.id && !e.target.closest('button, iframe, .quote')) {
+      const row = drag.row, x = e.clientX, y = e.clientY;
+      menuTimer = setTimeout(() => {
+        menuTimer = null;
+        if (!drag || drag.row !== row || drag.mode) return;
+        drag.mode = 'menu';
+        suppressClickUntil = Date.now() + 600;
+        document.getSelection()?.removeAllRanges(); // no text selection
+        showMsgMenu(row, x, y);
+      }, 450);
+    }
   });
   el.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) cancelMenuTimer();
+    if (drag.mode === 'menu') return;
     if (!drag.mode) {
       // Generous diagonal tolerance: horizontal-ish up to ~50 degrees
       // from horizontal (dx > 0.84*dy), low 8px threshold. Only lock to
@@ -490,6 +647,7 @@ function animateReveal(target) {
     }
   });
   const endDrag = e => {
+    cancelMenuTimer();
     if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
     el.classList.remove('ts-dragging');
     const finished = drag;
@@ -511,7 +669,15 @@ function animateReveal(target) {
   el.addEventListener('pointerup', endDrag);
   el.addEventListener('pointercancel', endDrag);
   el.addEventListener('contextmenu', e => {
-    if (Date.now() < suppressClickUntil) e.preventDefault();
+    // Right-click (laptop) / iOS long-press callout: same dropdown,
+    // never the browser menu or text selection. Composer untouched.
+    const row = e.target.closest('.row');
+    if (row?.dataset.id && !e.target.closest('button, iframe')) {
+      e.preventDefault(); cancelMenuTimer();
+      document.getSelection()?.removeAllRanges();
+      suppressClickUntil = Date.now() + 600;
+      showMsgMenu(row, e.clientX, e.clientY);
+    } else if (Date.now() < suppressClickUntil) e.preventDefault();
   });
   // Double-click a message (laptop): reply. Single tap/click does
   // nothing to timestamps — swipe-left is the only timestamp reveal.
@@ -606,6 +772,13 @@ function connect() {
           row.dataset.status = 'seen';
       });
       refreshOutgoingStatus(); // Seen only on last outgoing
+    } else if (m.type === 'pin') {
+      const peer = m.sender === me ? m.recipient : m.sender;
+      const known = msgStore.get(m.id) || (historyCache[peer] || []).find(x => x.id === m.id) || { id: m.id, sender: m.sender, recipient: m.recipient };
+      applyPinState(peer, { ...known, pinned_at: m.pinned_at }, m.pinned);
+    } else if (m.type === 'delete') {
+      const peer = m.sender === me ? m.recipient : m.sender;
+      removeMessageLocally(peer, m.id);
     } else if (m.type === 'typing' && m.from === active) {
       $('#typing').hidden = !m.typing;
       $('#typing').textContent = `${NAMES[m.from]} is typing…`;

@@ -103,3 +103,5 @@ Other hosts work too (Fly.io Mumbai `bom`, Railway/Render with a volume) — any
 - Web push notifications: implemented zero-dependency (`push.js`, VAPID + RFC 8291). Server pushes on message/call when the recipient has no live socket (stale >7s counts offline; SW suppresses the banner if the app is visible). iPhone needs Home Screen install (iOS 16.4+) + tap Enable in the banner. Tapping a notification opens that chat; a call notification opens the app but the call itself only rings live if the caller is still calling when it opens.
 - Instagram/X embeds are preview cards, not inline players (their embed scripts are blocked for privacy/safety; YouTube uses privacy-enhanced nocookie embed).
 - HEIC photos upload fine but some browsers can't display them inline (iPhone Safari can).
+
+- Long-press (or right-click) a message: Pin/Unpin or Delete (own messages, for everyone). Pinned messages show in a banner under the header; tap it to jump, ✕ to unpin. The composer/keyboard does not move when the menu opens or closes.

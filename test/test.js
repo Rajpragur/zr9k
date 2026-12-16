@@ -405,9 +405,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=15 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v15'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=15') && html.includes('/app.js?v=15') && html.includes('/config.js?v=15'));
+    check('cache bust: SW version + asset ?v=16 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v16'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=16') && html.includes('/app.js?v=16') && html.includes('/config.js?v=16'));
     check('push frontend: banner + permission + subscribe flow + SW handlers',
       html.includes('id="pushBanner"') && html.includes('id="pushBtn"') &&
       appJs.includes('Notification.requestPermission()') &&
@@ -417,6 +417,56 @@ function wsClient(cookie) {
       swJs.includes("addEventListener('push'") &&
       swJs.includes("addEventListener('notificationclick'") &&
       swJs.includes('showNotification') && swJs.includes("visibilityState === 'visible'"));
+    // --- long-press menu backend: pin/unpin + delete-for-everyone ---
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'pin1', text: 'pin me please' });
+    const pinMsg = await manyaWs.waitFor('message', 3000, m => m.clientId === 'pin1');
+    await rajWs.waitFor('ack', 3000, m => m.clientId === 'pin1');
+    manyaWs.send({ type: 'pin', id: pinMsg.id, pinned: true });
+    const pinEv = await rajWs.waitFor('pin', 3000, m => m.id === pinMsg.id && m.pinned === true);
+    check('pin syncs to peer with pinned_at/by', !!pinEv.pinned_at && pinEv.pinned_by === 'manya');
+    const histPin = await (await fetch(BASE + '/api/history?peer=manya', { headers: { Cookie: raj.cookie } })).json();
+    check('history carries pinned list + pinned_at',
+      histPin.pinned?.some(m => m.id === pinMsg.id) &&
+      histPin.messages.find(m => m.id === pinMsg.id)?.pinned_at > 0);
+    // isolation: prakhar cannot pin a raj<->manya message
+    prakharWs.send({ type: 'pin', id: pinMsg.id, pinned: false });
+    await wait(350);
+    check('third user cannot pin/unpin others message',
+      !rajWs.msgs.some(m => m.type === 'pin' && m.by === 'prakhar'));
+    manyaWs.send({ type: 'pin', id: pinMsg.id, pinned: false });
+    await rajWs.waitFor('pin', 3000, m => m.id === pinMsg.id && m.pinned === false);
+    const histUnpin = await (await fetch(BASE + '/api/history?peer=manya', { headers: { Cookie: raj.cookie } })).json();
+    check('unpin clears pinned list', !histUnpin.pinned?.some(m => m.id === pinMsg.id));
+    // delete: peer cannot delete raj's message, sender can (for everyone)
+    manyaWs.send({ type: 'delete', id: pinMsg.id });
+    await wait(350);
+    check('peer cannot delete sender message',
+      !rajWs.msgs.some(m => m.type === 'delete' && m.id === pinMsg.id));
+    rajWs.send({ type: 'delete', id: pinMsg.id });
+    const delEv = await manyaWs.waitFor('delete', 3000, m => m.id === pinMsg.id);
+    check('delete syncs to peer', delEv.by === 'raj');
+    const histDel = await (await fetch(BASE + '/api/history?peer=raj', { headers: { Cookie: manya.cookie } })).json();
+    check('deleted message gone from history + pinned',
+      !histDel.messages.some(m => m.id === pinMsg.id) &&
+      !histDel.pinned?.some(m => m.id === pinMsg.id));
+    check('long-press menu UI: Pin/Delete red dustbin SVG + pin SVG, backdrop blur',
+      appJs.includes('showMsgMenu') && appJs.includes('TRASH_SVG') && appJs.includes('PIN_SVG') &&
+      appJs.includes("addItem('Delete', TRASH_SVG, 'danger'") &&
+      css.includes('.msg-menu-item.danger{color:#ff3b30}') &&
+      css.includes('#msgMenuBackdrop') && css.includes('backdrop-filter:blur(7px)'));
+    check('menu leaves composer put: no focus/blur in menu, pointerdown preventDefault',
+      appJs.includes('Composer stays exactly where it is') &&
+      appJs.includes("msgMenuBackdrop.addEventListener('pointerdown'") &&
+      !/function showMsgMenu[\s\S]*?focusComposer\(\)/.test(appJs.slice(appJs.indexOf('function showMsgMenu'), appJs.indexOf('// ----- iMessage-style'))));
+    check('hold 450ms opens menu, move cancels, no text selection/callout',
+      appJs.includes('}, 450);') && appJs.includes('cancelMenuTimer()') &&
+      appJs.includes('removeAllRanges()') &&
+      css.includes('-webkit-touch-callout:none') && css.includes('user-select:none'));
+    check('pinned banner: jump + unpin, tap outside closes menu',
+      html.includes('id="pinnedBar"') && html.includes('id="pinnedUnpin"') &&
+      appJs.includes('renderPinned') && appJs.includes('jumpToOriginal(m.id)') &&
+      appJs.includes('if (e.target === msgMenuBackdrop) closeMsgMenu()'));
+
     // --- push subscription API + offline message push attempt ---
     const pushKeyRes = await fetch(BASE + '/api/push/key', { headers: { Cookie: manya.cookie } });
     const pushKey = await pushKeyRes.json();
