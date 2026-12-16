@@ -294,9 +294,33 @@ function wsClient(cookie) {
     check('touch: manipulation, no tap highlight, active states',
       css.includes('touch-action:manipulation') && css.includes('-webkit-tap-highlight-color:transparent') &&
       css.includes('button:active'));
-    check('composer textarea auto-grow + send disabled state + keyboard stays up',
-      html.includes('<textarea id="input"') && appJs.includes('syncComposer') &&
-      appJs.includes("$('#send').disabled") && css.includes('#send:disabled'));
+    check('composer contenteditable (no form control -> no iOS accessory bar)',
+      html.includes('contenteditable="true"') && html.includes('role="textbox"') &&
+      html.includes('aria-multiline="true"') && !html.includes('<textarea') &&
+      html.includes('<div id="composer">') && !html.includes('<form') &&
+      html.includes('<button type="button" id="send"'));
+    check('composer placeholder + auto-grow cap + send disabled state',
+      html.includes('data-placeholder="Message"') &&
+      css.includes('#input.is-empty::before{content:attr(data-placeholder)') &&
+      css.includes('max-height:120px') && css.includes('white-space:pre-wrap') &&
+      appJs.includes('syncComposer') && appJs.includes("$('#send').disabled") &&
+      css.includes('#send:disabled'));
+    check('composer plain text only: plaintext-only + plain paste, no rich HTML',
+      appJs.includes("inputEl.contentEditable = 'plaintext-only'") &&
+      appJs.includes("getData('text/plain')") && appJs.includes('insertPlainText') &&
+      appJs.includes("e.inputType.startsWith('format')"));
+    check('composer Enter: desktop sends, phone newline, IME composition safe',
+      appJs.includes("e.key === 'Enter' && !e.shiftKey && !e.isComposing") &&
+      appJs.includes('window.innerWidth > 760') &&
+      appJs.includes("inputEl.enterKeyHint = window.innerWidth > 760 ? 'send' : 'enter'"));
+    check('composer send click + keyboard stays up (mousedown no blur, refocus)',
+      appJs.includes("$('#send').addEventListener('click', submitComposer)") &&
+      appJs.includes("$('#send').addEventListener('mousedown'") &&
+      appJs.includes('function focusComposer()') &&
+      appJs.includes('focusComposer(); // keep keyboard up'));
+    check('composer reply focus + file paste still uploads (not inserted)',
+      appJs.includes('focusComposer(); // opens keyboard on phone') &&
+      appJs.includes("items.some(i => i.kind === 'file')"));
     check('fast tab switch history cache + previews + empty/loading states',
       appJs.includes('historyCache') && appJs.includes('tab-preview') &&
       appJs.includes('empty-state') && appJs.includes('loading-state') && css.includes('.spinner'));
@@ -338,9 +362,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=13 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v13'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=13') && html.includes('/app.js?v=13') && html.includes('/config.js?v=13'));
+    check('cache bust: SW version + asset ?v=14 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v14'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=14') && html.includes('/app.js?v=14') && html.includes('/config.js?v=14'));
     check('GIF button compact pill, centred on 44px composer row',
       css.includes('#gifBtn{min-width:38px;min-height:0;height:32px') &&
       css.includes('margin-bottom:6px') && css.includes('font-size:10.5px'));

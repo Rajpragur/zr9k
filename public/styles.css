@@ -206,7 +206,7 @@ header{min-height:60px;flex:none;min-width:0}
 html{-webkit-text-size-adjust:100%}
 body{position:fixed;inset:0;width:100%;-webkit-tap-highlight-color:transparent;
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-button,input,textarea,.tab,.quote,.media-wrap,#gifGrid img{touch-action:manipulation}
+button,input,#input,.tab,.quote,.media-wrap,#gifGrid img{touch-action:manipulation}
 button{cursor:pointer;-webkit-user-select:none;user-select:none}
 button:active{opacity:.55}
 .tab:active,.icon-btn:active,#backBtn:active,#logout:active{opacity:.5;transform:scale(.97)}
@@ -232,7 +232,7 @@ header{padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px;min-h
 #composer{align-items:flex-end;padding-top:8px;padding-bottom:max(8px,env(safe-area-inset-bottom));
   background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(16px);
   -webkit-backdrop-filter:blur(16px)}
-#input{resize:none;max-height:120px;line-height:1.35;padding:11px 16px;border-radius:22px;
+#input{max-height:120px;line-height:1.35;padding:11px 16px;border-radius:22px;
   font-family:inherit;overflow-y:auto}
 #composer .icon-btn,#gifBtn{margin-bottom:1px}
 .tab-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
@@ -314,9 +314,10 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 .call-btn.off{position:relative}
 .call-btn.off::after{content:"";position:absolute;left:14px;right:14px;top:50%;height:2px;
   background:currentColor;transform:rotate(-45deg);border-radius:2px}
-/* keyboard open: composer flush, minimal gap above Safari accessory bar.
-   The zr9k.in pill + up/down/check bar are Safari chrome, not page UI:
-   they disappear in PWA standalone (Add to Home Screen). */
+/* keyboard open: composer flush, minimal gap above the keyboard.
+   The zr9k.in pill is Safari chrome (gone in PWA standalone); the
+   up/down/check form-accessory bar is avoided by the contenteditable
+   composer below (no form control for iOS to attach it to). */
 .kb-open #composer{padding-top:6px}
 .kb-open #typing{min-height:0;padding-top:0;padding-bottom:0}
 @media(display-mode:standalone){
@@ -330,3 +331,13 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 #gifBtn{min-width:38px;min-height:0;height:32px;padding:2px 6px;margin-bottom:6px;
   font-size:10.5px;font-weight:800;letter-spacing:.03em;border-width:1.2px;
   border-radius:7px;display:grid;place-items:center;flex:none}
+
+/* Composer contenteditable (v14): a div[contenteditable], not a textarea in
+   a <form>, so iOS Safari/PWA does not render the form-assistant accessory
+   bar (up/down/check) above the keyboard. Auto-grows with content until
+   the 120px cap, then scrolls internally; placeholder via data-placeholder. */
+#input{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;
+  -webkit-user-select:text;user-select:text;cursor:text;
+  caret-color:var(--accent);touch-action:manipulation}
+#input.is-empty::before{content:attr(data-placeholder);color:var(--muted);
+  pointer-events:none}

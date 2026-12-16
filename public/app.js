@@ -9,13 +9,13 @@ const $ = s => document.querySelector(s);
 // -> composer appears at the TOP of the screen, header/messages off-screen.
 // Fix: size to vv.height AND translateY(vv.offsetTop) so the app exactly
 // covers the visible region [offsetTop, offsetTop + height]: header at the
-// visible top, composer glued just above keyboard + accessory bar.
+// visible top, composer glued just above the keyboard.
 //
 // Gap bug (v7 screenshot, ~45px black under composer, keyboard open AND
 // ~120px closed): kb-open was detected via `innerHeight - vv.height > 80`,
 // but on iOS innerHeight shrinks WITH the keyboard, so the difference stays
 // ~0, kb-open never applied, and composer kept padding-bottom
-// calc(8px + safe-area 34px) = 42px of dead black above the accessory bar.
+// calc(8px + safe-area 34px) = 42px of dead black above the keyboard.
 // Closed, sizing #app to vv.height also leaves Safari's bottom-toolbar
 // zone (~80-115px) as black body below the app. Fixes:
 //  1. kb-open = vv.height shrank >140px below the largest height seen
@@ -139,7 +139,7 @@ function renderTabs() {
 function openChat(peer, focusMobile) {
   active = peer; unread[peer] = 0; cancelReply(); renderTabs(); loadHistory(peer);
   if (focusMobile) $('#app').classList.add('chat-open');
-  if (window.innerWidth > 760) $('#input').focus();
+  if (window.innerWidth > 760) focusComposer();
 }
 $('#backBtn').onclick = () => $('#app').classList.remove('chat-open');
 function renderMessages(peer, messages) {
@@ -314,14 +314,14 @@ function startReply(m) {
   const thumbBox = $('#replyBarThumb'); thumbBox.innerHTML = '';
   const thumb = quoteThumb(replyTarget); if (thumb) thumbBox.appendChild(thumb);
   $('#replyBar').hidden = false;
-  $('#input').focus(); // opens keyboard on phone
+  focusComposer(); // opens keyboard on phone
 }
 function cancelReply() {
   replyTarget = null;
   const bar = document.querySelector('#replyBar');
   if (bar) bar.hidden = true;
 }
-$('#replyCancel').onclick = () => { cancelReply(); $('#input').focus(); };
+$('#replyCancel').onclick = () => { cancelReply(); focusComposer(); };
 function jumpToOriginal(id) {
   const row = document.querySelector(`.row[data-id="${CSS.escape(String(id))}"]`);
   if (!row) return;
@@ -629,30 +629,103 @@ function sendText(text, kind) {
     kind: kind || 'text', replyTo: reply?.id || null }));
 }
 const inputEl = $('#input');
+// Composer is a contenteditable div, NOT a textarea/input inside a <form>:
+// iOS Safari + PWA standalone render the form-assistant accessory bar
+// (up/down/check) above the keyboard for form controls, and there is no
+// web API to hide it. A non-form editable region is the known workaround
+// to avoid that bar; it also auto-grows natively (CSS max-height caps it).
+// Plain text only: use contenteditable=plaintext-only where supported
+// (Safari/Chrome), fall back to true + plain-text paste handling below.
+try {
+  inputEl.contentEditable = 'plaintext-only';
+  if (inputEl.contentEditable !== 'plaintext-only') inputEl.contentEditable = 'true';
+} catch { inputEl.contentEditable = 'true'; }
+function composerText() {
+  // innerText preserves line breaks (<br>/<div> lines); NBSP -> space.
+  return (inputEl.innerText ?? inputEl.textContent ?? '').replace(/\u00a0/g, ' ');
+}
 function syncComposer() {
-  inputEl.style.height = 'auto';
-  inputEl.style.height = Math.min(120, inputEl.scrollHeight) + 'px';
-  $('#send').disabled = !inputEl.value.trim();
+  const raw = composerText();
+  // Empty contenteditable often holds a stray <br> (innerText "\n"):
+  // placeholder shows only when there is no visible character at all.
+  inputEl.classList.toggle('is-empty', raw.replace(/\n/g, '') === '');
+  $('#send').disabled = !raw.trim();
+}
+function focusComposer() {
+  try { inputEl.focus({ preventScroll: true }); }
+  catch { inputEl.focus(); }
+  if (document.activeElement !== inputEl) inputEl.focus();
+  // Caret to end when focus came from outside (reply, send, tab switch);
+  // a tap inside the text keeps its own caret position.
+  const sel = document.getSelection();
+  if (sel && !inputEl.contains(sel.anchorNode)) {
+    const range = document.createRange();
+    range.selectNodeContents(inputEl); range.collapse(false);
+    sel.removeAllRanges(); sel.addRange(range);
+  }
 }
 function submitComposer() {
-  const text = inputEl.value.trim(); if (!text) return;
-  inputEl.value = ''; syncComposer();
+  const text = composerText().trim(); if (!text) return;
+  inputEl.textContent = ''; syncComposer();
   sendText(text, isGifUrl(text) ? 'gif' : 'text');
   sendTyping(false);
-  inputEl.focus(); // keep keyboard up for the next message
+  focusComposer(); // keep keyboard up for the next message
 }
-$('#composer').addEventListener('submit', e => { e.preventDefault(); submitComposer(); });
+$('#send').addEventListener('click', submitComposer);
+// Keep focus (and the iOS keyboard) on the composer when tapping Send:
+// mousedown preventDefault stops the blur, click still fires.
+$('#send').addEventListener('mousedown', e => { if (!$('#send').disabled) e.preventDefault(); });
+function syncEnterKeyHint() {
+  // Desktop Enter sends; phone Enter is a newline, so label it honestly.
+  inputEl.enterKeyHint = window.innerWidth > 760 ? 'send' : 'enter';
+}
+syncEnterKeyHint();
+window.addEventListener('resize', syncEnterKeyHint);
 inputEl.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 760) {
+  if ((e.metaKey || e.ctrlKey) && ['b', 'i', 'u'].includes(e.key.toLowerCase()))
+    e.preventDefault(); // no rich-text formatting in a chat composer
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 &&
+      window.innerWidth > 760) {
     e.preventDefault(); submitComposer();
   }
 });
+inputEl.addEventListener('beforeinput', e => {
+  if (e.inputType && e.inputType.startsWith('format')) e.preventDefault();
+});
+function insertPlainText(text) {
+  if (document.execCommand && document.execCommand('insertText', false, text)) return;
+  const sel = document.getSelection();
+  if (!sel || !sel.rangeCount) { inputEl.textContent += text; }
+  else {
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    range.setStartAfter(node); range.collapse(true);
+    sel.removeAllRanges(); sel.addRange(range);
+  }
+  inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+}
+inputEl.addEventListener('paste', e => {
+  const items = [...(e.clipboardData?.items || [])];
+  // Files: stop the image landing in the editable div; the document-level
+  // paste handler still receives the event and uploads it.
+  if (items.some(i => i.kind === 'file')) { e.preventDefault(); return; }
+  const text = e.clipboardData?.getData('text/plain');
+  if (text == null) return;
+  e.preventDefault(); insertPlainText(text); // plain text, never pasted HTML
+});
+inputEl.addEventListener('blur', () => {
+  // Clear stray <br>/blank lines so placeholder + single-line height return.
+  if (!composerText().trim()) { inputEl.textContent = ''; syncComposer(); }
+});
+syncComposer();
 let typingTimer = null, isTyping = false;
 function sendTyping(v) {
   if (v === isTyping) return; isTyping = v;
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'typing', to: active, typing: v }));
 }
-$('#input').addEventListener('input', () => {
+inputEl.addEventListener('input', () => {
   syncComposer();
   sendTyping(true); clearTimeout(typingTimer);
   typingTimer = setTimeout(() => sendTyping(false), 1200);
