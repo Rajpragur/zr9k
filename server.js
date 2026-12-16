@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const dns = require('dns').promises;
 const net = require('net');
 const { DatabaseSync } = require('node:sqlite');
+const pushLib = require('./push');
 (function loadEnv() {
   const p = path.join(__dirname, '.env');
   if (!fs.existsSync(p)) return;
@@ -96,7 +97,11 @@ CREATE TABLE IF NOT EXISTS messages(
   client_id TEXT, text TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'text',
   media_id TEXT, mime TEXT, filename TEXT, size INTEGER,
   created_at INTEGER NOT NULL, seen_at INTEGER);
-CREATE INDEX IF NOT EXISTS idx_pair ON messages(sender, recipient, id);`);
+CREATE INDEX IF NOT EXISTS idx_pair ON messages(sender, recipient, id);
+CREATE TABLE IF NOT EXISTS push_subscriptions(
+  endpoint TEXT PRIMARY KEY, user TEXT NOT NULL, p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user);`);
 const cols = db.prepare('PRAGMA table_info(messages)').all().map(r => r.name);
 for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER'], ['reply_to', 'INTEGER']])
   if (!cols.includes(c)) db.exec(`ALTER TABLE messages ADD COLUMN ${c} ${def}`);
@@ -131,6 +136,12 @@ function validReplyQuote(sender, to, replyTo) {
 }
 const markSeenStmt = db.prepare('UPDATE messages SET seen_at=? WHERE sender=? AND recipient=? AND id<=? AND seen_at IS NULL');
 const mediaStmt = db.prepare('SELECT * FROM messages WHERE media_id=? LIMIT 1');
+const pushUpsertStmt = db.prepare(`INSERT INTO push_subscriptions(endpoint,user,p256dh,auth,created_at,updated_at)
+  VALUES(?,?,?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user=excluded.user,
+  p256dh=excluded.p256dh, auth=excluded.auth, updated_at=excluded.updated_at`);
+const pushListStmt = db.prepare('SELECT endpoint,p256dh,auth FROM push_subscriptions WHERE user=?');
+const pushDeleteStmt = db.prepare('DELETE FROM push_subscriptions WHERE endpoint=?');
+const pushDeleteUserStmt = db.prepare('DELETE FROM push_subscriptions WHERE endpoint=? AND user=?');
 
 // ---------- WebSocket ----------
 const clients = new Map();
@@ -152,6 +163,45 @@ function broadcastPresence() {
     sendTo(user, { type: 'presence', online });
   }
 }
+// ---------- Web Push (iPhone PWA notifications) ----------
+const VAPID = {
+  publicKey: process.env.VAPID_PUBLIC_KEY || '',
+  privateKey: process.env.VAPID_PRIVATE_KEY || '',
+  subject: process.env.VAPID_SUBJECT || 'mailto:rajpragur@gmail.com',
+};
+const pushEnabled = !!(VAPID.publicKey && VAPID.privateKey);
+if (!pushEnabled) console.warn('WARN: VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY not set — push notifications off (node scripts/gen-vapid.js)');
+// A socket counts as reachable only if it spoke recently. The client pings
+// every 2s while visible and pauses when hidden; iOS suspends background
+// PWAs, leaving zombie sockets. Stale >7s => treat as offline, send push
+// (the SW suppresses the banner if a window is actually visible).
+const ONLINE_STALE_MS = 7000;
+function userReachable(user) {
+  const now = Date.now();
+  for (const sock of clients.get(user) || [])
+    if (!sock.destroyed && now - (sock._lastActivity || 0) < ONLINE_STALE_MS) return true;
+  return false;
+}
+function sendPushTo(user, payload, opts = {}) {
+  if (!pushEnabled) return;
+  let subs;
+  try { subs = pushListStmt.all(user); } catch { return; }
+  for (const row of subs) {
+    const subscription = { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } };
+    pushLib.sendPush(subscription, JSON.stringify(payload), VAPID, opts)
+      .then(({ status }) => {
+        if (status === 404 || status === 410) pushDeleteStmt.run(row.endpoint); // gone: prune
+        else if (status >= 400) console.warn(`push to ${user} failed: HTTP ${status}`);
+      })
+      .catch(e => console.warn(`push to ${user} error: ${e.message}`));
+  }
+}
+function pushPreview(kind, text) {
+  if (kind === 'image') return text || 'Photo';
+  if (kind === 'video') return text || 'Video';
+  if (kind === 'gif') return 'GIF';
+  return String(text || '').slice(0, 160);
+}
 function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
   const now = Date.now();
   const quote = validReplyQuote(sender, to, replyTo);
@@ -164,6 +214,10 @@ function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
     reply_to: quote ? quote.id : null, reply_quote: quote };
   sendTo(to, out);
   sendTo(sender, { ...out, type: 'ack' });
+  if (!userReachable(to))
+    sendPushTo(to, { title: USERS[sender].name, body: pushPreview(kind, text),
+      tag: 'msg-' + sender, url: '/?peer=' + sender, peer: sender },
+      { ttl: 86400, urgency: 'high', topic: 'msg-' + sender });
   return out;
 }
 function isGifUrl(s) {
@@ -190,10 +244,16 @@ function handleWsMessage(user, msg) {
     if (JSON.stringify(msg).length > 65536) return;
     sendTo(to, { type: 'call', from: user, kind: msg.kind, video: !!msg.video,
       sdp: msg.sdp || null, candidate: msg.candidate || null, callId: String(msg.callId || '').slice(0, 64) });
+    if (msg.kind === 'offer' && !userReachable(to))
+      sendPushTo(to, { title: USERS[user].name,
+        body: msg.video ? 'Incoming video call' : 'Incoming voice call',
+        tag: 'call-' + user, url: '/?peer=' + user, peer: user, call: true },
+        { ttl: 60, urgency: 'high', topic: 'call-' + user });
   } else if (msg.type === 'ping') sendTo(user, { type: 'pong', t: msg.t, seq: msg.seq, serverTime: Date.now() });
 }
 function attachWs(socket, user, head) {
   if (!clients.has(user)) clients.set(user, new Set());
+  socket._lastActivity = Date.now();
   clients.get(user).add(socket);
   socket.setNoDelay(true);
   let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
@@ -201,6 +261,7 @@ function attachWs(socket, user, head) {
   const cleanup = () => { clients.get(user)?.delete(socket); broadcastPresence(); };
   socket.on('close', cleanup); socket.on('error', cleanup);
   socket.on('data', chunk => {
+    socket._lastActivity = Date.now();
     buf = Buffer.concat([buf, chunk]);
     if (buf.length > 1024 * 1024) { socket.destroy(); return; }
     while (true) {
@@ -440,6 +501,36 @@ const server = http.createServer(async (req, res) => {
       if (!parseSession(req)) return json(res, 401, { error: 'unauthorized' });
       try { return json(res, 200, { gifs: await giphy(url.pathname.endsWith('search') ? 'search' : 'trending', String(url.searchParams.get('q') || '').slice(0, 80)) }); }
       catch (e) { return json(res, e.code || 502, { error: e.message }); }
+    }
+    if (url.pathname === '/api/push/key') {
+      if (!parseSession(req)) return json(res, 401, { error: 'unauthorized' });
+      return json(res, 200, { enabled: pushEnabled, key: pushEnabled ? VAPID.publicKey : null });
+    }
+    if (url.pathname === '/api/push/subscribe' && req.method === 'POST') {
+      const u = parseSession(req);
+      if (!u) return json(res, 401, { error: 'unauthorized' });
+      if (!pushEnabled) return json(res, 503, { error: 'push not configured on server' });
+      const body = await readBody(req);
+      const endpoint = String(body.endpoint || '');
+      const p256dh = String(body.keys?.p256dh || ''), auth = String(body.keys?.auth || '');
+      let ok = false;
+      try { const eu = new URL(endpoint);
+        ok = eu.protocol === 'https:' && eu.hostname !== 'localhost' &&
+             !(net.isIP(eu.hostname) && isPrivateIp(eu.hostname)) &&
+             Buffer.from(p256dh, 'base64url').length === 65 &&
+             Buffer.from(auth, 'base64url').length >= 16;
+      } catch {}
+      if (!ok) return json(res, 400, { error: 'invalid push subscription' });
+      const now = Date.now();
+      pushUpsertStmt.run(endpoint, u, p256dh, auth, now, now);
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/push/unsubscribe' && req.method === 'POST') {
+      const u = parseSession(req);
+      if (!u) return json(res, 401, { error: 'unauthorized' });
+      const body = await readBody(req);
+      pushDeleteUserStmt.run(String(body.endpoint || ''), u);
+      return json(res, 200, { ok: true });
     }
     if (url.pathname === '/healthz') return json(res, 200, { ok: true });
     const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);

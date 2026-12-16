@@ -106,10 +106,12 @@ $('#loginBtn').onclick = login;
 $('#password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 $('#logout').onclick = async () => { await fetch(api('/api/logout'), { method: 'POST', credentials: 'include' }); location.reload(); };
 function start(info) {
-  me = info.user; peers = info.peers; active = peers[0];
+  me = info.user; peers = info.peers;
+  const wanted = new URLSearchParams(location.search).get('peer');
+  active = peers.includes(wanted) ? wanted : peers[0];
   if (info.iceServers) iceServers = info.iceServers;
   $('#login').hidden = true; $('#app').hidden = false;
-  renderTabs(); connect(); openChat(active, false);
+  renderTabs(); connect(); openChat(active, false); initPush();
 }
 function renderTabs() {
   $('#tabs').innerHTML = '';
@@ -834,11 +836,76 @@ $('#gifSearch').addEventListener('input', e => {
   gifTimer = setTimeout(() => loadGifs(e.target.value.trim()), 350);
 });
 function notify(m) {
-  if (document.visibilityState === 'visible' || !('Notification' in window)) return;
-  if (Notification.permission === 'granted')
-    new Notification(NAMES[m.from], { body: m.kind === 'text' ? m.text : '📷 Media', icon: '/icon.svg' });
+  // Background alerts come via Web Push (SW suppresses banner when visible);
+  // a local Notification here would double-notify on desktop.
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {}); // never stale SW/CSS
+const swReady = ('serviceWorker' in navigator)
+  ? navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+      .then(r => { r.update(); return navigator.serviceWorker.ready; }).catch(() => null)
+  : Promise.resolve(null); // never stale SW/CSS
+
+// ----- Web Push notifications (iPhone: Home Screen PWA, iOS 16.4+) -----
+function urlB64ToBytes(s) {
+  const pad = '='.repeat((4 - s.length % 4) % 4);
+  const raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+async function postSubscription(sub) {
+  const r = await fetch(api('/api/push/subscribe'), { method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sub.toJSON ? sub.toJSON() : sub) });
+  return r.ok;
+}
+async function ensurePushSubscription() {
+  const reg = await swReady;
+  if (!reg?.pushManager) return false;
+  const keyRes = await fetch(api('/api/push/key'), { credentials: 'include' });
+  if (!keyRes.ok) return false;
+  const { enabled, key } = await keyRes.json();
+  if (!enabled || !key) return false;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe(
+    { userVisibleOnly: true, applicationServerKey: urlB64ToBytes(key) });
+  return postSubscription(sub);
+}
+async function initPush() {
+  const banner = $('#pushBanner'), btn = $('#pushBtn'), text = $('#pushText');
+  if (!banner || !('Notification' in window) || !('PushManager' in window)) return;
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  if (Notification.permission === 'granted') {
+    banner.hidden = true;
+    ensurePushSubscription().catch(() => {}); // refresh server copy silently
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    text.textContent = 'Notifications are blocked in Settings';
+    btn.hidden = true; banner.hidden = false;
+    return;
+  }
+  // permission === 'default': needs a tap (iOS requires user gesture + PWA)
+  if (isIOS && !standalone) {
+    text.textContent = 'Add to Home Screen to enable notifications';
+    btn.hidden = true; banner.hidden = false;
+    return;
+  }
+  text.textContent = 'Get notified of new messages';
+  btn.hidden = false; banner.hidden = false;
+  btn.onclick = async () => {
+    btn.disabled = true; btn.textContent = 'Enabling…';
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { text.textContent = 'Notifications are blocked in Settings'; btn.hidden = true; return; }
+      if (await ensurePushSubscription()) { banner.hidden = true; return; }
+      text.textContent = 'Could not enable notifications — try again';
+    } catch { text.textContent = 'Could not enable notifications — try again'; }
+    btn.disabled = false; btn.textContent = 'Enable';
+  };
+}
+if ('serviceWorker' in navigator)
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data?.type === 'push-resubscribe' && e.data.subscription)
+      postSubscription(e.data.subscription).catch(() => {});
+  });
 fetch(api('/api/me'), { credentials: 'include' }).then(async r => { if (r.ok) start(await r.json()); });
 
 // ----- WebRTC 1:1 voice/video calls (signaling over WebSocket) -----

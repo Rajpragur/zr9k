@@ -95,10 +95,11 @@ Other hosts work too (Fly.io Mumbai `bom`, Railway/Render with a volume) — any
 | `GIPHY_API_KEY` | Optional, enables GIF search/trending |
 | `TURN_URL` / `TURN_USERNAME` / `TURN_CREDENTIAL` | Optional TURN relay for calls |
 | `MAX_IMAGE_MB` / `MAX_VIDEO_MB` | Media limits (default 15 / 100) |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push notifications; generate with `node scripts/gen-vapid.js` |
 
 ## Honest limits
 
 - No end-to-end encryption for messages/media in v1 (TLS in transit; server disk can read DB/uploads). Calls are WebRTC-encrypted peer-to-peer.
-- Web push when app fully closed: stubbed (needs VAPID + HTTPS, iOS needs Home Screen install). Messages/calls arrive instantly while app/tab is open; history syncs on open. Incoming calls only ring while the site/app is open.
+- Web push notifications: implemented zero-dependency (`push.js`, VAPID + RFC 8291). Server pushes on message/call when the recipient has no live socket (stale >7s counts offline; SW suppresses the banner if the app is visible). iPhone needs Home Screen install (iOS 16.4+) + tap Enable in the banner. Tapping a notification opens that chat; a call notification opens the app but the call itself only rings live if the caller is still calling when it opens.
 - Instagram/X embeds are preview cards, not inline players (their embed scripts are blocked for privacy/safety; YouTube uses privacy-enhanced nocookie embed).
 - HEIC photos upload fine but some browsers can't display them inline (iPhone Safari can).

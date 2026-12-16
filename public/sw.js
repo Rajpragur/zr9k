@@ -2,7 +2,7 @@
 // Bump VERSION on every frontend deploy so phones pick up new CSS/JS:
 // new SW bytes -> install -> skipWaiting -> old caches purged -> clients claimed.
 // index.html also cache-busts assets with ?v=<VERSION number>.
-const VERSION = 'zr9k-v14';
+const VERSION = 'zr9k-v15';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
   const keys = await caches.keys();
@@ -18,9 +18,42 @@ self.addEventListener('fetch', e => {
     e.respondWith(fetch(e.request, { cache: 'no-cache' }).catch(() => fetch(e.request)));
   }
 });
-// Push stub: wire VAPID subscription here for real web push (HTTPS required, see README).
+// Web Push (VAPID, RFC 8291 payloads from push.js). iPhone: works in the
+// Home Screen PWA on iOS 16.4+ after the user enables notifications.
 self.addEventListener('push', e => {
-  const d = e.data ? e.data.json() : { title: 'Raj Chat', body: 'New message' };
-  e.waitUntil(self.registration.showNotification(d.title, { body: d.body, icon: '/icon.svg' }));
+  let d = { title: 'Raj Chat', body: 'New message' };
+  try { if (e.data) d = { ...d, ...e.data.json() }; } catch {}
+  e.waitUntil((async () => {
+    // Already looking at the app: the live UI shows it, no banner needed.
+    const wins = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (wins.some(w => w.visibilityState === 'visible')) return;
+    await self.registration.showNotification(d.title, {
+      body: d.body, icon: '/icon.svg', badge: '/icon.svg',
+      tag: d.tag || 'raj-chat', renotify: true,
+      data: { url: d.url || '/', peer: d.peer || null },
+    });
+  })());
 });
-self.addEventListener('notificationclick', e => { e.notification.close(); e.waitUntil(clients.openWindow('/')); });
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const url = e.notification.data?.url || '/';
+  e.waitUntil((async () => {
+    const wins = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if ('focus' in w) { try { await w.navigate(url); } catch {} return w.focus(); }
+    }
+    return clients.openWindow(url);
+  })());
+});
+// Push service rotated the subscription: re-subscribe and tell the page to
+// re-register it with the server (page holds the session cookie).
+self.addEventListener('pushsubscriptionchange', e => {
+  e.waitUntil((async () => {
+    try {
+      const sub = await self.registration.pushManager.subscribe(
+        e.oldSubscription?.options || { userVisibleOnly: true });
+      const wins = await clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const w of wins) w.postMessage({ type: 'push-resubscribe', subscription: sub.toJSON() });
+    } catch {}
+  })());
+});

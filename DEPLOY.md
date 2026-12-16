@@ -157,6 +157,10 @@ A preview origin is cross-site, so additionally:
   (frontend loads, login/messages fail). Single small instance, no HA — fine for 3 people.
 - No E2E encryption for messages/media in v1 (TLS in transit; server disk
   readable). Calls are WebRTC-encrypted peer-to-peer.
-- Push notifications when app fully closed: still stubbed (VAPID + iOS
-  Home Screen install needed). Calls/messages arrive instantly while open.
+- Push notifications: implemented. Set `VAPID_PUBLIC_KEY`,
+  `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` in the AWS `.env`
+  (`node scripts/gen-vapid.js`), restart the backend, deploy the frontend,
+  then each person opens the Home Screen app (iOS 16.4+) and taps Enable
+  in the notifications banner. Subscriptions live in the SQLite
+  `push_subscriptions` table; dead ones (404/410) are pruned.
 - Restrictive NATs may need TURN (coturn on same instance) for calls.

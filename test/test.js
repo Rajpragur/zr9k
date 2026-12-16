@@ -20,6 +20,11 @@ const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DB_PATH: db
   MANYA_PASSWORD_HASH: hash('manya-test-pw'), GIPHY_API_KEY: '',
   FRONTEND_ORIGIN: 'https://zr9k.in', COOKIE_DOMAIN: '.zr9k.in', COOKIE_SAMESITE: 'Lax' };
 delete env.GIPHY_API_KEY;
+const pushLib = require('../push');
+const testVapid = pushLib.generateVapidKeys();
+env.VAPID_PUBLIC_KEY = testVapid.publicKey;
+env.VAPID_PRIVATE_KEY = testVapid.privateKey;
+env.VAPID_SUBJECT = 'mailto:test@example.com';
 
 let failures = 0;
 const check = (name, cond) => { console.log((cond ? 'PASS' : 'FAIL') + ' ' + name); if (!cond) failures++; };
@@ -62,6 +67,44 @@ function wsClient(cookie) {
       await wait(100);
     }
     check('healthz', (await fetch(BASE + '/healthz')).ok);
+    // --- Web Push crypto unit checks (RFC 8291 Appendix A vector) ---
+    const rfcSub = { endpoint: 'https://push.example.net/push/abc', keys: {
+      p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
+      auth: 'BTBHMqHH6r4Tts7J_aSIgg' } };
+    const rfcBody = pushLib.encryptPayload(rfcSub, 'When I grow up, I want to be a watermelon', {
+      salt: Buffer.from('DGv6ra1nlYgDCS1FRnbzlw', 'base64url'),
+      ephemeralPrivateKey: Buffer.from('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw', 'base64url') });
+    check('push RFC8291: salt+rs+idlen+sender key header, single-record length',
+      rfcBody.subarray(0, 16).equals(Buffer.from('DGv6ra1nlYgDCS1FRnbzlw', 'base64url')) &&
+      rfcBody.readUInt32BE(16) === 4096 && rfcBody[20] === 65 &&
+      rfcBody.subarray(21, 86).toString('base64url') ===
+        'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8' &&
+      rfcBody.length === 86 + 41 + 1 + 16);
+    const jwt = pushLib.vapidJwt(rfcSub.endpoint, 'mailto:test@example.com',
+      testVapid.publicKey, testVapid.privateKey);
+    const [jh, jp, js] = jwt.split('.');
+    const vpub = Buffer.from(testVapid.publicKey, 'base64url');
+    const vpubKey = crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256',
+      x: vpub.subarray(1, 33).toString('base64url'),
+      y: vpub.subarray(33, 65).toString('base64url') }, format: 'jwk' });
+    check('push VAPID JWT: ES256 verifies, aud=endpoint origin, sub set',
+      crypto.verify('sha256', Buffer.from(jh + '.' + jp),
+        { key: vpubKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(js, 'base64url')) &&
+      JSON.parse(Buffer.from(jp, 'base64url')).aud === 'https://push.example.net' &&
+      JSON.parse(Buffer.from(jh, 'base64url')).alg === 'ES256');
+    let pushFetch = null;
+    const realFetch = global.fetch;
+    global.fetch = async (url, opts) => { pushFetch = { url, opts };
+      return { status: 410, text: async () => '' }; };
+    const sendRes = await pushLib.sendPush(rfcSub, '{"title":"Raj"}',
+      { ...testVapid, subject: 'mailto:test@example.com' }, { ttl: 60, topic: 'msg-raj' });
+    global.fetch = realFetch;
+    check('push send: vapid auth header, aes128gcm, TTL/Topic, status surfaced for prune',
+      sendRes.status === 410 &&
+      pushFetch.opts.headers.Authorization.startsWith('vapid t=') &&
+      pushFetch.opts.headers.Authorization.includes(', k=' + testVapid.publicKey) &&
+      pushFetch.opts.headers['Content-Encoding'] === 'aes128gcm' &&
+      pushFetch.opts.headers.TTL === '60' && pushFetch.opts.headers.Topic === 'msg-raj');
     check('wrong password rejected', (await login('raj', 'nope')).status === 401);
     const raj = await login('raj', 'raj-test-pw');
     const manya = await login('manya', 'manya-test-pw');
@@ -362,9 +405,48 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=14 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v14'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=14') && html.includes('/app.js?v=14') && html.includes('/config.js?v=14'));
+    check('cache bust: SW version + asset ?v=15 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v15'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=15') && html.includes('/app.js?v=15') && html.includes('/config.js?v=15'));
+    check('push frontend: banner + permission + subscribe flow + SW handlers',
+      html.includes('id="pushBanner"') && html.includes('id="pushBtn"') &&
+      appJs.includes('Notification.requestPermission()') &&
+      appJs.includes("pushManager.subscribe") && appJs.includes("api('/api/push/key')") &&
+      appJs.includes("api('/api/push/subscribe')") &&
+      appJs.includes('Add to Home Screen to enable notifications') &&
+      swJs.includes("addEventListener('push'") &&
+      swJs.includes("addEventListener('notificationclick'") &&
+      swJs.includes('showNotification') && swJs.includes("visibilityState === 'visible'"));
+    // --- push subscription API + offline message push attempt ---
+    const pushKeyRes = await fetch(BASE + '/api/push/key', { headers: { Cookie: manya.cookie } });
+    const pushKey = await pushKeyRes.json();
+    check('push key endpoint: enabled + public key, auth required',
+      pushKeyRes.status === 200 && pushKey.enabled === true &&
+      pushKey.key === testVapid.publicKey &&
+      (await fetch(BASE + '/api/push/key')).status === 401);
+    const fakeSub = { endpoint: 'https://push.example.net/sub/manya-1',
+      keys: { p256dh: rfcSub.keys.p256dh, auth: rfcSub.keys.auth } };
+    const subRes = await fetch(BASE + '/api/push/subscribe', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
+      body: JSON.stringify(fakeSub) });
+    check('push subscribe: stored for user', subRes.status === 200);
+    check('push subscribe: invalid endpoint/keys rejected, unauth rejected',
+      (await fetch(BASE + '/api/push/subscribe', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
+        body: JSON.stringify({ endpoint: 'http://push.example.net/x', keys: fakeSub.keys }) })).status === 400 &&
+      (await fetch(BASE + '/api/push/subscribe', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fakeSub) })).status === 401);
+    manyaWs.ws.close(); await wait(300); // manya offline: next message triggers push attempt
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'push1', text: 'push while offline' });
+    const pushAck = await rajWs.waitFor('ack', 3000, m => m.clientId === 'push1');
+    await wait(500); // push fetch to fake endpoint fails async; must not crash server
+    check('push on offline message: ack still delivered, server survives push failure',
+      pushAck.text === 'push while offline' && (await fetch(BASE + '/healthz')).ok);
+    const unsubRes = await fetch(BASE + '/api/push/unsubscribe', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
+      body: JSON.stringify({ endpoint: fakeSub.endpoint }) });
+    check('push unsubscribe: ok', unsubRes.status === 200);
     check('GIF button compact pill, centred on 44px composer row',
       css.includes('#gifBtn{min-width:38px;min-height:0;height:32px') &&
       css.includes('margin-bottom:6px') && css.includes('font-size:10.5px'));
@@ -386,7 +468,7 @@ function wsClient(cookie) {
       html.includes('apple-mobile-web-app-capable') &&
       html.includes('apple-mobile-web-app-status-bar-style') &&
       css.includes('@media(display-mode:standalone)'));
-    rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
+    rajWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();
   }
