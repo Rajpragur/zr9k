@@ -324,6 +324,26 @@ function jumpToOriginal(id) {
   row.classList.add('reply-flash');
   setTimeout(() => row.classList.remove('reply-flash'), 1300);
 }
+// Monotonic status: Delivered/Seen/Sending shows ONLY on the last
+// outgoing message. If the last is Seen, everything above is seen;
+// if it is Delivered/Sending, no per-bubble labels above it.
+let ackLatency = null; // {clientId, ms, expires} shown briefly on last
+function refreshOutgoingStatus() {
+  const rows = [...document.querySelectorAll('#messages .row.me')];
+  const last = rows[rows.length - 1];
+  for (const row of rows) {
+    const meta = row.querySelector('.meta');
+    if (!meta) continue;
+    if (row.dataset.failed) { meta.textContent = row.dataset.failed; continue; }
+    if (row !== last) { meta.textContent = ''; continue; }
+    if (row.dataset.status === 'seen') meta.textContent = 'Seen';
+    else if (row.dataset.status === 'sending') meta.textContent = 'Sending…';
+    else if (ackLatency && ackLatency.clientId === row.dataset.clientId &&
+        Date.now() < ackLatency.expires)
+      meta.textContent = `Delivered · ${ackLatency.ms}ms`;
+    else meta.textContent = 'Delivered';
+  }
+}
 function addBubble(m, mine) {
   maybeDateSeparator(m.created_at);
   const row = document.createElement('div');
@@ -331,6 +351,7 @@ function addBubble(m, mine) {
   if (m.id) row.dataset.id = m.id;
   const cid = m.clientId || m.client_id;
   if (cid) row.dataset.clientId = cid;
+  if (mine) row.dataset.status = m.seen_at ? 'seen' : m.id ? 'delivered' : 'sending';
   row.dataset.ts = m.created_at;
   row.title = fmtFull(m.created_at);
   if (m.id) msgStore.set(m.id, { ...m, sender: m.sender || (mine ? me : active) });
@@ -364,10 +385,10 @@ function addBubble(m, mine) {
     const urls = (m.text || '').match(URL_RE);
     if (urls) addLinkPreview(row, urls[0]);
   }
-  // Status only (Delivered/Seen/Sending) — the time itself stays hidden
-  // in the right column until swipe/hold reveals it, iMessage-style.
+  // Status (Delivered/Seen/Sending) is monotonic: refreshOutgoingStatus
+  // fills this only on the last outgoing row. Time stays hidden in the
+  // right column until swipe/hold reveals it, iMessage-style.
   const meta = document.createElement('div'); meta.className = 'meta';
-  meta.textContent = mine ? (m.seen_at ? 'Seen' : m.id ? 'Delivered' : 'Sending…') : '';
   inner.appendChild(meta);
   const full = document.createElement('div'); full.className = 'full-ts';
   full.textContent = fmtFull(m.created_at);
@@ -384,6 +405,7 @@ function addBubble(m, mine) {
   ts.setAttribute('aria-hidden', 'true');
   row.appendChild(ts);
   $('#messages').appendChild(row);
+  refreshOutgoingStatus();
   return row;
 }
 
@@ -445,7 +467,10 @@ function animateReveal(target) {
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.mode) {
-      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      // Generous diagonal tolerance: horizontal-ish up to ~50 degrees
+      // from horizontal (dx > 0.84*dy), low 8px threshold. Only lock to
+      // vertical scroll when clearly vertical, so diagonal swipes work.
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 0.84) {
         // left = hidden timestamps (iMessage), right = reply (Instagram)
         drag.mode = dx < 0 ? 'reveal'
           : (drag.row?.dataset.id && !e.target.closest('button') ? 'reply' : 'ignore');
@@ -455,23 +480,23 @@ function animateReveal(target) {
           el.classList.add('ts-dragging');
           if (drag.mode === 'reply') drag.row.classList.add('swipe-replying');
         }
-      } else if (Math.abs(dy) > 8) { drag.mode = 'scroll'; clearHold(); }
+      } else if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx) * 1.5) { drag.mode = 'scroll'; clearHold(); }
     }
     if (drag.mode === 'reveal' || drag.held) {
       e.preventDefault();
-      setReveal(Math.max(0, -dx));
+      setReveal(Math.max(0, -dx - 6)); // proportional, no threshold jump
       if (-dx > 8) suppressClickUntil = Date.now() + 400;
     }
     if (drag.mode === 'reply') {
       e.preventDefault();
-      drag.dx = Math.max(0, Math.min(84, dx * 0.72)); // rubber-band feel
+      drag.dx = Math.max(0, Math.min(84, (dx - 6) * 0.72)); // rubber-band, proportional
       const inner = drag.row.querySelector('.row-inner');
       inner.style.transform = `translateX(${drag.dx}px)`;
       const icon = drag.row.querySelector('.reply-icon');
-      const k = Math.min(1, drag.dx / 56);
+      const k = Math.min(1, drag.dx / 48);
       icon.style.opacity = String(k);
       icon.style.transform = `scale(${0.6 + 0.4 * k})`;
-      const armed = drag.dx >= 56;
+      const armed = drag.dx >= 48;
       if (armed && !drag.replyArmed && navigator.vibrate) navigator.vibrate(8);
       drag.replyArmed = armed;
       suppressClickUntil = Date.now() + 400;
@@ -590,20 +615,22 @@ function connect() {
         row.title = fmtFull(m.created_at);
         row.querySelector('.ts').textContent = fmtTime(m.created_at);
         row.querySelector('.full-ts').textContent = fmtFull(m.created_at);
-        const metaEl = row.querySelector('.meta');
-        if (metaEl.textContent !== 'Seen') {
-          const t0 = sentAt.get(String(m.clientId));
-          const ackMs = t0 ? Math.max(1, Math.round(performance.now() - t0)) : null;
-          metaEl.textContent = ackMs !== null ? `Delivered · ${ackMs}ms` : 'Delivered';
-          if (ackMs !== null) setTimeout(() => { if (metaEl.textContent.startsWith('Delivered ·')) metaEl.textContent = 'Delivered'; }, 4000);
+        if (row.dataset.status !== 'seen') row.dataset.status = 'delivered';
+        const t0 = sentAt.get(String(m.clientId));
+        const ackMs = t0 ? Math.max(1, Math.round(performance.now() - t0)) : null;
+        if (ackMs !== null && row.dataset.status !== 'seen') {
+          ackLatency = { clientId: String(m.clientId), ms: ackMs, expires: Date.now() + 4000 };
+          setTimeout(refreshOutgoingStatus, 4000);
         }
+        refreshOutgoingStatus(); // label only if this is last outgoing
         sentAt.delete(String(m.clientId));
         const bar = row.querySelector('.upload-bar'); if (bar) bar.remove(); }
     } else if (m.type === 'seen') {
       document.querySelectorAll('.row.me').forEach(row => {
-        if (Number(row.dataset.id) <= m.upToId)
-          row.querySelector('.meta').textContent = 'Seen';
+        if (row.dataset.id && Number(row.dataset.id) <= m.upToId)
+          row.dataset.status = 'seen';
       });
+      refreshOutgoingStatus(); // Seen only on last outgoing
     } else if (m.type === 'typing' && m.from === active) {
       $('#typing').hidden = !m.typing;
       $('#typing').textContent = `${NAMES[m.from]} is typing…`;
@@ -683,10 +710,10 @@ function uploadFile(file) {
   };
   xhr.onload = () => {
     if (xhr.status !== 200) {
-      row.querySelector('.meta').textContent = 'Failed: ' + (JSON.parse(xhr.responseText || '{}').error || xhr.status);
+      row.dataset.failed = 'Failed: ' + (JSON.parse(xhr.responseText || '{}').error || xhr.status); refreshOutgoingStatus();
     }
   };
-  xhr.onerror = () => { row.querySelector('.meta').textContent = 'Upload failed'; };
+  xhr.onerror = () => { row.dataset.failed = 'Upload failed'; refreshOutgoingStatus(); };
   xhr.send(file);
 }
 $('#attachBtn').onclick = () => $('#fileInput').click();

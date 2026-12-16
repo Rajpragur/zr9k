@@ -254,7 +254,18 @@ function wsClient(cookie) {
     check('ping -> pong echoes t + serverTime', pong.t === 12345 && typeof pong.serverTime === 'number' && Math.abs(Date.now() - pong.serverTime) < 5000);
     check('latency pill in header', html.includes('id="latencyPill"') && css.includes('.latency-pill.good') && css.includes('.latency-pill.ok') && css.includes('.latency-pill.bad'));
     check('client ping every 2s, median of last 5', appJs.includes('setInterval(ping, 2000)') && appJs.includes('rttSamples') && appJs.includes('median < 80') && appJs.includes('median < 150'));
-    check('ack latency in message meta briefly', appJs.includes('Delivered · ${ackMs}ms') && appJs.includes('sentAt'));
+    check('ack latency in message meta briefly', appJs.includes('Delivered · ${ackLatency.ms}ms') && appJs.includes('sentAt'));
+    check('status monotonic: only last outgoing shows Delivered/Seen/Sending',
+      appJs.includes('function refreshOutgoingStatus()') &&
+      appJs.includes("if (row !== last) { meta.textContent = ''; continue; }") &&
+      appJs.includes("row.dataset.status = m.seen_at ? 'seen' : m.id ? 'delivered' : 'sending'") &&
+      !appJs.includes("meta.textContent = mine ?"));
+    check('seen event marks dataset, label refreshed on last only',
+      appJs.includes("row.dataset.status = 'seen'") &&
+      appJs.includes('Seen only on last outgoing'));
+    check('ack latency briefly on last outgoing only',
+      appJs.includes('ackLatency') && appJs.includes('ackLatency.clientId === row.dataset.clientId') &&
+      appJs.includes('setTimeout(refreshOutgoingStatus, 4000)'));
     // --- mobile responsiveness (static checks) ---
     check('viewport meta viewport-fit=cover', html.includes('width=device-width,initial-scale=1,viewport-fit=cover'));
     check('hidden panes actually hidden (no display override)', css.includes('[hidden]{display:none!important}'));
@@ -284,9 +295,13 @@ function wsClient(cookie) {
       appJs.includes('empty-state') && appJs.includes('loading-state') && css.includes('.spinner'));
     check('header avatar + compact mobile header + stale pill style',
       html.includes('id="headAvatar"') && css.includes('.head-avatar') && css.includes('.latency-pill.stale'));
-    check('gesture intent stricter (scroll/tap not blocked)',
-      appJs.includes('Math.abs(dx) > 14') && appJs.includes('Math.abs(dy) * 1.6') &&
+    check('gesture diagonal tolerance ~50deg, low threshold, scroll only if clearly vertical',
+      appJs.includes('Math.abs(dx) > 8') && appJs.includes('Math.abs(dy) * 0.84') &&
+      appJs.includes('Math.abs(dy) > 18') && appJs.includes('Math.abs(dx) * 1.5') &&
       css.includes('.row{touch-action:pan-y}'));
+    check('swipe reveal/reply proportional, no threshold jump',
+      appJs.includes('setReveal(Math.max(0, -dx - 6))') &&
+      appJs.includes('(dx - 6) * 0.72') && appJs.includes('drag.dx >= 48'));
     check('PWA standalone + interactive-widget viewport',
       html.includes('interactive-widget=resizes-content') && html.includes('mobile-web-app-capable'));
     // --- iOS keyboard: composer-at-top bug (visualViewport offset) ---
@@ -312,9 +327,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=8 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v8'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=8') && html.includes('/app.js?v=8'));
+    check('cache bust: SW version + asset ?v=9 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v9'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=9') && html.includes('/app.js?v=9'));
     check('clean SVG call/video icons, no emoji icons',
       html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
       (html.match(/<svg /g) || []).length >= 7 &&
