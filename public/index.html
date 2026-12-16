@@ -1,21 +1,23 @@
 <!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
 <title>Raj Chat</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
 <link rel="apple-touch-icon" href="/icon.svg">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="/styles.css">
 </head><body>
 <section id="login">
   <div class="login-card">
     <div class="logo">💬</div><h1>Raj Chat</h1><p>Private. Three people only.</p>
     <div id="userPick"></div>
-    <input id="password" type="password" placeholder="Password" autocomplete="current-password">
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" enterkeyhint="go">
     <button id="loginBtn">Enter</button>
     <div id="loginErr"></div>
   </div>
@@ -28,7 +30,7 @@
   <div id="chatPane">
     <header>
       <button id="backBtn" aria-label="Back">‹</button>
-      <div class="head-title"><div id="peerName"></div><div id="status"></div></div>
+      <div class="head-avatar avatar" id="headAvatar" aria-hidden="true"></div><div class="head-title"><div id="peerName"></div><div id="status"></div></div>
       <span id="latencyPill" class="latency-pill" title="Live round-trip latency">--ms</span>
       <button id="audioCallBtn" class="icon-btn" title="Voice call">📞</button>
       <button id="videoCallBtn" class="icon-btn" title="Video call">📹</button>
@@ -52,8 +54,8 @@
       <button type="button" id="attachBtn" class="icon-btn" title="Photo or video">＋</button>
       <input id="fileInput" type="file" accept="image/*,video/mp4,video/webm,video/quicktime" hidden>
       <button type="button" id="gifBtn" class="gif-btn" title="GIF">GIF</button>
-      <input id="input" placeholder="iMessage" autocomplete="off" enterkeyhint="send">
-      <button id="send" aria-label="Send">↑</button>
+      <textarea id="input" placeholder="Message" autocomplete="off" enterkeyhint="send" rows="1" aria-label="Message"></textarea>
+      <button id="send" aria-label="Send" disabled>↑</button>
     </form>
   </div>
 </section>

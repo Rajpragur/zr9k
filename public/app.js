@@ -2,17 +2,26 @@
 const $ = s => document.querySelector(s);
 // Mobile keyboard / browser-chrome resize: track visual viewport so the
 // composer stays glued above the keyboard instead of being pushed off-screen.
+let appHeightRaf = 0;
 function syncAppHeight() {
-  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-  document.documentElement.style.setProperty('--app-height', h + 'px');
+  if (appHeightRaf) return;
+  appHeightRaf = requestAnimationFrame(() => {
+    appHeightRaf = 0;
+    const vv = window.visualViewport;
+    const h = vv ? vv.height : window.innerHeight;
+    const el = document.querySelector('#messages');
+    const wasNear = el && el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    document.documentElement.style.setProperty('--app-height', Math.round(h) + 'px');
+    // Keyboard opening shrinks the viewport: stay pinned to latest message.
+    if (wasNear) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+  });
 }
 syncAppHeight();
 if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', syncAppHeight);
-  window.visualViewport.addEventListener('scroll', syncAppHeight);
 }
 window.addEventListener('resize', syncAppHeight);
-window.addEventListener('orientationchange', () => setTimeout(syncAppHeight, 100));
+window.addEventListener('orientationchange', () => setTimeout(syncAppHeight, 120));
 // Split deploy runtime config (see public/config.js + DEPLOY.md).
 // Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
 // On qx7m.chat (Vercel) it auto-points at api.qx7m.chat (AWS Mumbai).
@@ -24,6 +33,8 @@ const NAMES = { raj: 'Raj', prakhar: 'Prakhar', manya: 'Manya' };
 let me = null, peers = [], active = null, ws = null, iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
 let selectedUser = 'raj';
 const unread = {}, online = {}, seenUpTo = {};
+const historyCache = {}; // peer -> messages, instant tab switch
+const preview = {}; // peer -> {text, ts} for sidebar
 const msgStore = new Map(); // id -> message (for reply quotes)
 let replyTarget = null; // Instagram-style: message being replied to
 for (const u of Object.keys(NAMES)) {
@@ -35,10 +46,16 @@ for (const u of Object.keys(NAMES)) {
   $('#userPick').appendChild(b);
 }
 async function login() {
-  const r = await fetch(api('/api/login'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ user: selectedUser, password: $('#password').value }) });
-  if (!r.ok) { $('#loginErr').textContent = 'Wrong password'; return; }
-  start(await r.json());
+  const btn = $('#loginBtn');
+  if (btn.disabled) return;
+  btn.disabled = true; btn.textContent = 'Entering…'; $('#loginErr').textContent = '';
+  try {
+    const r = await fetch(api('/api/login'), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user: selectedUser, password: $('#password').value }) });
+    if (!r.ok) { $('#loginErr').textContent = 'Wrong password'; return; }
+    start(await r.json());
+  } catch { $('#loginErr').textContent = 'Network error — try again'; }
+  finally { btn.disabled = false; btn.textContent = 'Enter'; }
 }
 $('#loginBtn').onclick = login;
 $('#password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
@@ -56,14 +73,23 @@ function renderTabs() {
     b.className = 'tab' + (p === active ? ' sel' : '');
     const av = document.createElement('span'); av.className = 'avatar'; av.textContent = NAMES[p][0];
     const dot = document.createElement('span'); dot.className = 'dot' + (online[p] ? ' on' : ''); av.appendChild(dot);
-    const nm = document.createElement('span'); nm.textContent = NAMES[p];
-    b.append(av, nm);
+    const body = document.createElement('span'); body.className = 'tab-body';
+    const nm = document.createElement('span'); nm.className = 'tab-name'; nm.textContent = NAMES[p];
+    const pv = document.createElement('span'); pv.className = 'tab-preview';
+    pv.textContent = preview[p]?.text || (online[p] ? 'Online' : 'Tap to chat');
+    body.append(nm, pv);
+    b.append(av, body);
+    if (preview[p]?.ts) { const tm = document.createElement('span'); tm.className = 'tab-time';
+      tm.textContent = fmtTime(preview[p].ts); b.appendChild(tm); }
     if (unread[p]) { const bd = document.createElement('span'); bd.className = 'badge'; bd.textContent = unread[p]; b.appendChild(bd); }
     b.onclick = () => openChat(p, true);
     $('#tabs').appendChild(b);
   }
   $('#peerName').textContent = NAMES[active] || '';
   $('#status').textContent = online[active] ? 'online' : 'offline';
+  const ha = $('#headAvatar');
+  if (ha) { ha.textContent = (NAMES[active] || '?')[0];
+    ha.classList.toggle('is-online', !!online[active]); }
 }
 function openChat(peer, focusMobile) {
   active = peer; unread[peer] = 0; cancelReply(); renderTabs(); loadHistory(peer);
@@ -71,15 +97,44 @@ function openChat(peer, focusMobile) {
   if (window.innerWidth > 760) $('#input').focus();
 }
 $('#backBtn').onclick = () => $('#app').classList.remove('chat-open');
-async function loadHistory(peer) {
-  const r = await fetch(api('/api/history?peer=' + peer), { credentials: 'include' });
-  if (!r.ok) return;
-  const { messages } = await r.json();
-  if (peer !== active) return;
-  $('#messages').innerHTML = ''; lastDayKey = null; setReveal(0);
+function renderMessages(peer, messages) {
+  const box = $('#messages');
+  box.innerHTML = ''; lastDayKey = null; setReveal(0);
+  if (!messages.length) {
+    const empty = document.createElement('div'); empty.className = 'empty-state';
+    empty.innerHTML = '<div class="empty-avatar"></div><div class="empty-name"></div>' +
+      '<div class="empty-hint">No messages yet. Say hi 👋</div>';
+    empty.querySelector('.empty-avatar').textContent = NAMES[peer][0];
+    empty.querySelector('.empty-name').textContent = NAMES[peer];
+    box.appendChild(empty);
+    return 0;
+  }
   let lastId = 0;
-  for (const m of messages) { addBubble(m, m.sender === me); lastId = Math.max(lastId, m.id); }
-  scrollDown(); markSeen(peer, lastId);
+  for (const m of messages) { addBubble(m, m.sender === me); lastId = Math.max(lastId, m.id || 0); }
+  const last = messages[messages.length - 1];
+  if (last) preview[peer] = { text: quoteSnippet(last) || 'Media', ts: last.created_at };
+  scrollDown();
+  return lastId;
+}
+async function loadHistory(peer) {
+  // Instant paint from cache (fast tab switch), then refresh in background.
+  if (historyCache[peer]) {
+    markSeen(peer, renderMessages(peer, historyCache[peer]));
+  } else {
+    $('#messages').innerHTML = '<div class="loading-state"><span class="spinner"></span></div>';
+  }
+  try {
+    const r = await fetch(api('/api/history?peer=' + peer), { credentials: 'include' });
+    if (!r.ok) return;
+    const { messages } = await r.json();
+    historyCache[peer] = messages;
+    if (peer !== active) { renderTabs(); return; }
+    markSeen(peer, renderMessages(peer, messages));
+    renderTabs();
+  } catch {
+    if (peer === active && !historyCache[peer])
+      $('#messages').innerHTML = '<div class="empty-state"><div class="empty-hint">Could not load — check connection</div></div>';
+  }
 }
 function fmtTime(ts) { return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
 function fmtFull(ts) {
@@ -106,7 +161,9 @@ function maybeDateSeparator(ts) {
   sep.className = 'date-sep'; sep.textContent = fmtDaySep(ts);
   $('#messages').appendChild(sep);
 }
-function scrollDown() { const el = $('#messages'); el.scrollTop = el.scrollHeight; }
+function scrollDown(smooth) { const el = $('#messages');
+  if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  else el.scrollTop = el.scrollHeight; }
 function nearBottom() {
   const el = $('#messages');
   return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
@@ -340,7 +397,7 @@ function animateReveal(target) {
         if (navigator.vibrate) navigator.vibrate(8);
         animateReveal(REVEAL_MAX);
       }
-    }, 380);
+    }, 450);
   });
   el.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) {
@@ -354,7 +411,7 @@ function animateReveal(target) {
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.mode) {
-      if (Math.abs(dx) > 9 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.6) {
         // left = hidden timestamps (iMessage), right = reply (Instagram)
         drag.mode = dx < 0 ? 'reveal'
           : (drag.row?.dataset.id && !e.target.closest('button') ? 'reply' : 'ignore');
@@ -364,7 +421,7 @@ function animateReveal(target) {
           el.classList.add('ts-dragging');
           if (drag.mode === 'reply') drag.row.classList.add('swipe-replying');
         }
-      } else if (Math.abs(dy) > 9) { drag.mode = 'scroll'; clearHold(); }
+      } else if (Math.abs(dy) > 8) { drag.mode = 'scroll'; clearHold(); }
     }
     if (drag.mode === 'reveal' || drag.held) {
       e.preventDefault();
@@ -437,31 +494,58 @@ function animateReveal(target) {
 let reconnectMs = 500;
 const sentAt = new Map(); // clientId -> performance.now() for ack latency
 const rttSamples = [];
-let pingTimer = null;
+const pendingPings = new Map(); // seq -> performance.now() sent
+let pingSeq = 0, pingTimer = null, lastGoodMs = null, shownMs = null;
 function updateLatencyPill() {
   const pill = $('#latencyPill'); if (!pill || !rttSamples.length) return;
   const sorted = [...rttSamples].sort((a, b) => a - b);
-  const median = Math.round(sorted[Math.floor(sorted.length / 2)]);
+  // Median of valid samples only; clamp so it can NEVER render 0ms.
+  const median = Math.max(1, Math.round(sorted[Math.floor(sorted.length / 2)]));
+  lastGoodMs = median;
+  if (median === shownMs) return; // no DOM write, no flicker
+  shownMs = median;
   pill.textContent = median + 'ms';
   pill.className = 'latency-pill ' + (median < 80 ? 'good' : median < 150 ? 'ok' : 'bad');
 }
+function onPong(m) {
+  const t0 = pendingPings.get(m.seq);
+  if (t0 === undefined) return; // duplicate / stale / unmatched pong
+  pendingPings.delete(m.seq);
+  const rtt = performance.now() - t0;
+  if (!(rtt >= 1) || rtt > 10000) return; // ignore 0ms artifacts + absurd
+  rttSamples.push(rtt);
+  if (rttSamples.length > 5) rttSamples.shift();
+  updateLatencyPill();
+}
 function startPing() {
   clearInterval(pingTimer);
-  const ping = () => { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); };
+  const ping = () => {
+    if (ws?.readyState !== 1 || document.hidden) return;
+    const seq = ++pingSeq;
+    pendingPings.set(seq, performance.now());
+    if (pendingPings.size > 8) pendingPings.delete(pendingPings.keys().next().value);
+    ws.send(JSON.stringify({ type: 'ping', t: performance.now(), seq }));
+  };
   ping(); pingTimer = setInterval(ping, 2000);
 }
 function connect() {
   ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
-  ws.onopen = () => { reconnectMs = 500; startPing(); };
-  ws.onclose = () => { clearInterval(pingTimer); const pill = $('#latencyPill'); if (pill) { pill.textContent = '--ms'; pill.className = 'latency-pill'; } rttSamples.length = 0; setTimeout(connect, reconnectMs); reconnectMs = Math.min(reconnectMs * 2, 8000); };
+  ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing(); };
+  ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear();
+    const pill = $('#latencyPill');
+    if (pill) { if (lastGoodMs !== null) pill.classList.add('stale');
+      else { pill.textContent = '--ms'; pill.className = 'latency-pill'; } }
+    setTimeout(connect, reconnectMs); reconnectMs = Math.min(reconnectMs * 2, 8000); };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.type === 'pong') {
-      if (typeof m.t === 'number') { rttSamples.push(Math.max(0, performance.now() - m.t)); if (rttSamples.length > 5) rttSamples.shift(); updateLatencyPill(); }
-    } else if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
+    if (m.type === 'pong') onPong(m); else if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
     else if (m.type === 'message') {
-      if (m.from === active) { const wasNear = nearBottom(); addBubble(m, false);
-        if (wasNear) scrollDown(); markSeen(active, m.id); }
+      (historyCache[m.from] ||= []).push(m);
+      preview[m.from] = { text: quoteSnippet(m) || 'Media', ts: m.created_at };
+      if (m.from === active) { const wasNear = nearBottom();
+        $('#messages .empty-state, #messages .loading-state')?.remove();
+        addBubble(m, false);
+        if (wasNear) scrollDown(true); markSeen(active, m.id); renderTabs(); }
       else { unread[m.from] = (unread[m.from] || 0) + 1; renderTabs(); }
       notify(m);
     } else if (m.type === 'ack') {
@@ -475,7 +559,7 @@ function connect() {
         const metaEl = row.querySelector('.meta');
         if (metaEl.textContent !== 'Seen') {
           const t0 = sentAt.get(String(m.clientId));
-          const ackMs = t0 ? Math.round(performance.now() - t0) : null;
+          const ackMs = t0 ? Math.max(1, Math.round(performance.now() - t0)) : null;
           metaEl.textContent = ackMs !== null ? `Delivered · ${ackMs}ms` : 'Delivered';
           if (ackMs !== null) setTimeout(() => { if (metaEl.textContent.startsWith('Delivered ·')) metaEl.textContent = 'Delivered'; }, 4000);
         }
@@ -499,20 +583,35 @@ function wsSendWhenReady(payload) {
 function sendText(text, kind) {
   const clientId = Math.random().toString(36).slice(2) + Date.now();
   const reply = replyTarget, wasAtBottom = nearBottom();
+  $('#messages .empty-state, #messages .loading-state')?.remove();
   addBubble({ text, kind: kind || 'text', clientId, created_at: Date.now(),
     reply_to: reply?.id || null, reply_quote: reply }, true);
+  preview[active] = { text: kind === 'gif' ? 'GIF' : text.slice(0, 60), ts: Date.now() };
+  renderTabs();
   scrollAfterSend(!!reply, wasAtBottom); // reply: stay where you were
   cancelReply();
   sentAt.set(clientId, performance.now());
   wsSendWhenReady(JSON.stringify({ type: 'send', to: active, clientId, text,
     kind: kind || 'text', replyTo: reply?.id || null }));
 }
-$('#composer').addEventListener('submit', e => {
-  e.preventDefault();
-  const text = $('#input').value.trim(); if (!text) return;
-  $('#input').value = '';
+const inputEl = $('#input');
+function syncComposer() {
+  inputEl.style.height = 'auto';
+  inputEl.style.height = Math.min(120, inputEl.scrollHeight) + 'px';
+  $('#send').disabled = !inputEl.value.trim();
+}
+function submitComposer() {
+  const text = inputEl.value.trim(); if (!text) return;
+  inputEl.value = ''; syncComposer();
   sendText(text, isGifUrl(text) ? 'gif' : 'text');
   sendTyping(false);
+  inputEl.focus(); // keep keyboard up for the next message
+}
+$('#composer').addEventListener('submit', e => { e.preventDefault(); submitComposer(); });
+inputEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && window.innerWidth > 760) {
+    e.preventDefault(); submitComposer();
+  }
 });
 let typingTimer = null, isTyping = false;
 function sendTyping(v) {
@@ -520,6 +619,7 @@ function sendTyping(v) {
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'typing', to: active, typing: v }));
 }
 $('#input').addEventListener('input', () => {
+  syncComposer();
   sendTyping(true); clearTimeout(typingTimer);
   typingTimer = setTimeout(() => sendTyping(false), 1200);
 });

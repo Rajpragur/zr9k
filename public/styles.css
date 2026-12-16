@@ -201,3 +201,69 @@ header{min-height:60px;flex:none;min-width:0}
   #userPick{gap:6px}
   #userPick button{padding:10px 4px;font-size:15px}
 }
+
+/* ===== Mobile-first UX overhaul: Instagram/iMessage feel ===== */
+html{-webkit-text-size-adjust:100%}
+body{position:fixed;inset:0;width:100%;-webkit-tap-highlight-color:transparent;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button,input,textarea,.tab,.quote,.media-wrap,#gifGrid img{touch-action:manipulation}
+button{cursor:pointer;-webkit-user-select:none;user-select:none}
+button:active{opacity:.55}
+.tab:active,.icon-btn:active,#backBtn:active,#logout:active{opacity:.5;transform:scale(.97)}
+#send:not(:disabled):active{transform:scale(.9)}
+#loginBtn:active,#userPick button:active{transform:scale(.98)}
+#send:disabled{background:var(--panel);color:var(--muted);cursor:default}
+#send{transition:background .15s,color .15s,transform .1s}
+.tab,.icon-btn,#backBtn,#send,#loginBtn,#userPick button{transition:opacity .12s,transform .12s,background .15s}
+#messages{scroll-behavior:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+  scrollbar-width:none;padding-bottom:18px}
+#messages::-webkit-scrollbar,#tabs::-webkit-scrollbar,#gifGrid::-webkit-scrollbar{display:none}
+.row{touch-action:pan-y}
+.bubble{-webkit-user-select:text;user-select:text}
+header{padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px;min-height:56px;
+  background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:saturate(1.6) blur(16px);
+  -webkit-backdrop-filter:saturate(1.6) blur(16px);z-index:5}
+.head-avatar{width:38px;height:38px;font-size:16px}
+.head-avatar.is-online{box-shadow:0 0 0 2px var(--bg),0 0 0 4px #34c759}
+.head-title{text-align:left}
+#status{font-size:11.5px}
+.latency-pill{transition:color .3s,background .3s,opacity .3s;min-width:44px;text-align:center}
+.latency-pill.stale{opacity:.45}
+#composer{align-items:flex-end;padding-top:8px;padding-bottom:calc(8px + env(safe-area-inset-bottom));
+  background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(16px);
+  -webkit-backdrop-filter:blur(16px)}
+#input{resize:none;max-height:120px;line-height:1.35;padding:11px 16px;border-radius:22px;
+  font-family:inherit;overflow-y:auto}
+#composer .icon-btn,#gifBtn{margin-bottom:1px}
+.tab-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.tab-name{font-weight:600;font-size:16.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab-preview{font-size:13.5px;font-weight:400;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab-time{font-size:12px;font-weight:400;color:var(--muted);flex:none;align-self:flex-start;padding-top:4px}
+.empty-state{display:flex;flex-direction:column;align-items:center;gap:6px;padding:64px 24px;text-align:center}
+.empty-avatar{width:76px;height:76px;border-radius:50%;background:linear-gradient(135deg,#5e5ce6,#007aff);
+  color:#fff;display:grid;place-items:center;font-size:32px;font-weight:700}
+.empty-name{font-size:20px;font-weight:700;margin-top:6px}
+.empty-hint{color:var(--muted);font-size:14.5px}
+.loading-state{display:grid;place-items:center;padding:64px 0}
+.spinner{width:26px;height:26px;border-radius:50%;border:3px solid var(--line);
+  border-top-color:var(--muted);animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#typing{min-height:20px;font-size:13px;padding-bottom:2px}
+#loginBtn:disabled{opacity:.6}
+@media(max-width:760px){
+  .side-head{font-size:28px;padding-bottom:6px}
+  .tab{min-height:72px;padding:10px 12px;border-radius:16px}
+  .avatar{width:52px;height:52px;font-size:21px}
+  .head-avatar{width:36px;height:36px;font-size:15px}
+  header{min-height:54px}
+  #messages{padding-top:10px}
+  .bubble{border-radius:21px}
+  #composer{gap:1px}
+  .icon-btn{min-width:42px}
+  #gifBtn{min-width:42px}
+}
+@media(hover:none){.reply-btn{display:none}}
+@media(prefers-reduced-motion:reduce){
+  .spinner{animation-duration:1.6s}
+  .tab,.icon-btn,#send{transition:none}
+}

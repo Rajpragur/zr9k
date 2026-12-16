@@ -263,6 +263,32 @@ function wsClient(cookie) {
     check('mobile single pane + back button', css.includes('@media(max-width:760px)') && css.includes('#app.chat-open #chatPane{display:flex}') && css.includes('#backBtn{display:block}'));
     check('composer safe-area + 44px targets + 16px input', css.includes('env(safe-area-inset-bottom)') && css.includes('#send{width:44px;height:44px}') && css.includes('#input{font-size:16px'));
     check('header pill/call fit + gif sheet + call wrap', css.includes('.latency-pill{font-size:10px') && css.includes('grid-template-columns:repeat(3,minmax(0,1fr))') && css.includes('#callControls{flex-wrap:wrap') || css.includes('flex-wrap:wrap'));
+    // --- mobile UX overhaul + latency flicker fix (static checks) ---
+    check('latency never 0ms: <1ms samples ignored, clamped min 1',
+      appJs.includes('if (!(rtt >= 1)') && appJs.includes('Math.max(1, Math.round') &&
+      !appJs.includes('Math.max(0, performance.now()'));
+    check('latency seq-matched, stale/duplicate pong ignored, last-good kept',
+      appJs.includes('pendingPings') && appJs.includes('lastGoodMs') &&
+      appJs.includes("classList.add('stale')") && !appJs.includes("rttSamples.length = 0"));
+    rajWs.send({ type: 'ping', t: 999, seq: 4242 });
+    const pong2 = await rajWs.waitFor('pong', 3000, m => m.seq === 4242);
+    check('pong echoes seq for matching', pong2.seq === 4242 && pong2.t === 999);
+    check('touch: manipulation, no tap highlight, active states',
+      css.includes('touch-action:manipulation') && css.includes('-webkit-tap-highlight-color:transparent') &&
+      css.includes('button:active'));
+    check('composer textarea auto-grow + send disabled state + keyboard stays up',
+      html.includes('<textarea id="input"') && appJs.includes('syncComposer') &&
+      appJs.includes("$('#send').disabled") && css.includes('#send:disabled'));
+    check('fast tab switch history cache + previews + empty/loading states',
+      appJs.includes('historyCache') && appJs.includes('tab-preview') &&
+      appJs.includes('empty-state') && appJs.includes('loading-state') && css.includes('.spinner'));
+    check('header avatar + compact mobile header + stale pill style',
+      html.includes('id="headAvatar"') && css.includes('.head-avatar') && css.includes('.latency-pill.stale'));
+    check('gesture intent stricter (scroll/tap not blocked)',
+      appJs.includes('Math.abs(dx) > 14') && appJs.includes('Math.abs(dy) * 1.6') &&
+      css.includes('.row{touch-action:pan-y}'));
+    check('PWA standalone + interactive-widget viewport',
+      html.includes('interactive-widget=resizes-content') && html.includes('mobile-web-app-capable'));
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();
