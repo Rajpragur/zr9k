@@ -299,6 +299,10 @@ body{height:100%}
 
 /* clean SVG icons (phone/video/mic/speaker), currentColor stroke */
 .icon-btn svg{width:22px;height:22px;display:block}
+/* optical balance: phone glyph fills its viewBox, video glyph is shorter,
+   so phone renders slightly smaller and video slightly larger */
+#audioCallBtn svg{width:19px;height:19px}
+#videoCallBtn svg{width:24px;height:24px}
 header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 .call-btn{display:grid;place-items:center}
 .call-btn svg{width:26px;height:26px;display:block}

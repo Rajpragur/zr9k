@@ -327,9 +327,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=9 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v9'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=9') && html.includes('/app.js?v=9'));
+    check('cache bust: SW version + asset ?v=10 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v10'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=10') && html.includes('/app.js?v=10'));
     check('clean SVG call/video icons, no emoji icons',
       html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
       (html.match(/<svg /g) || []).length >= 7 &&
