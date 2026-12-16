@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>Raj Chat</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="/styles.css">
+</head><body>
+<section id="login">
+  <div class="login-card">
+    <div class="logo">💬</div><h1>Raj Chat</h1><p>Private. Three people only.</p>
+    <div id="userPick"></div>
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password">
+    <button id="loginBtn">Enter</button>
+    <div id="loginErr"></div>
+  </div>
+</section>
+<section id="app" hidden>
+  <aside id="sidebar">
+    <div class="side-head"><strong>Messages</strong><button id="logout" title="Log out">⏻</button></div>
+    <div id="tabs"></div>
+  </aside>
+  <div id="chatPane">
+    <header>
+      <button id="backBtn" aria-label="Back">‹</button>
+      <div class="head-title"><div id="peerName"></div><div id="status"></div></div>
+      <button id="audioCallBtn" class="icon-btn" title="Voice call">📞</button>
+      <button id="videoCallBtn" class="icon-btn" title="Video call">📹</button>
+    </header>
+    <main id="messages"></main>
+    <div id="typing" hidden></div>
+    <div id="gifPicker" hidden>
+      <div class="gif-head"><input id="gifSearch" placeholder="Search GIFs" autocomplete="off"><button id="gifClose">✕</button></div>
+      <div id="gifMsg"></div><div id="gifGrid"></div>
+      <div class="gif-credit">Powered by GIPHY</div>
+    </div>
+    <form id="composer">
+      <button type="button" id="attachBtn" class="icon-btn" title="Photo or video">＋</button>
+      <input id="fileInput" type="file" accept="image/*,video/mp4,video/webm,video/quicktime" hidden>
+      <button type="button" id="gifBtn" class="gif-btn" title="GIF">GIF</button>
+      <input id="input" placeholder="iMessage" autocomplete="off" enterkeyhint="send">
+      <button id="send" aria-label="Send">↑</button>
+    </form>
+  </div>
+</section>
+<div id="lightbox" hidden><button id="lightboxClose">✕</button><div id="lightboxBody"></div></div>
+<div id="callOverlay" hidden>
+  <video id="remoteVideo" autoplay playsinline></video>
+  <video id="localVideo" autoplay playsinline muted></video>
+  <div id="callInfo"><div id="callName"></div><div id="callState"></div><div id="callTimer"></div></div>
+  <div id="callControls">
+    <button id="acceptBtn" class="call-btn accept" hidden>📞</button>
+    <button id="muteBtn" class="call-btn" title="Mute">🎙️</button>
+    <button id="cameraBtn" class="call-btn" title="Camera">📹</button>
+    <button id="speakerBtn" class="call-btn" title="Speaker">🔊</button>
+    <button id="endBtn" class="call-btn end" title="End call">📞</button>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body></html>

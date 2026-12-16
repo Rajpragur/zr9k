@@ -1,0 +1,395 @@
+'use strict';
+/* Raj Chat — ultra-low-latency private texting/calling for exactly 3 users.
+   Zero dependencies: Node >=22 (node:sqlite). WebSocket per RFC6455. */
+const http = require('http');
+const https = require('https');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const dns = require('dns').promises;
+const net = require('net');
+const { DatabaseSync } = require('node:sqlite');
+(function loadEnv() {
+  const p = path.join(__dirname, '.env');
+  if (!fs.existsSync(p)) return;
+  for (const line of fs.readFileSync(p, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+})();
+const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.HOST || '0.0.0.0';
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'data', 'chat.db');
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(path.dirname(DB_PATH), 'uploads');
+const SESSION_SECRET = process.env.SESSION_SECRET;
+const COOKIE_SECURE = process.env.COOKIE_SECURE === '1';
+const MAX_IMAGE = Number(process.env.MAX_IMAGE_MB || 15) * 1024 * 1024;
+const MAX_VIDEO = Number(process.env.MAX_VIDEO_MB || 100) * 1024 * 1024;
+if (!SESSION_SECRET || SESSION_SECRET.length < 16) { console.error('FATAL: set SESSION_SECRET (>=16 chars) in .env'); process.exit(1); }
+const USERS = {
+  raj: { name: 'Raj', peers: ['prakhar', 'manya'] },
+  prakhar: { name: 'Prakhar', peers: ['raj'] },
+  manya: { name: 'Manya', peers: ['raj'] },
+};
+function verifyPassword(user, password) {
+  const hash = process.env[user.toUpperCase() + '_PASSWORD_HASH'];
+  if (hash) {
+    const parts = hash.split(':');
+    if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+    const expected = Buffer.from(parts[2], 'hex');
+    const actual = crypto.scryptSync(password, Buffer.from(parts[1], 'hex'), expected.length);
+    return crypto.timingSafeEqual(actual, expected);
+  }
+  const plain = process.env[user.toUpperCase() + '_PASSWORD'];
+  if (plain) {
+    console.warn(`WARN: ${user.toUpperCase()}_PASSWORD is plaintext — use *_PASSWORD_HASH in production`);
+    const a = Buffer.from(password), b = Buffer.from(plain);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+  return false;
+}
+function signSession(user) {
+  const payload = Buffer.from(JSON.stringify({ u: user, exp: Date.now() + 30 * 864e5 })).toString('base64url');
+  return payload + '.' + crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+}
+function parseSession(req) {
+  const cookie = (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith('session='));
+  if (!cookie) return null;
+  const [payload, sig] = cookie.slice(8).split('.');
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  const a = Buffer.from(sig), b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return (USERS[data.u] && data.exp > Date.now()) ? data.u : null;
+  } catch { return null; }
+}
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const db = new DatabaseSync(DB_PATH);
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL,
+  client_id TEXT, text TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'text',
+  media_id TEXT, mime TEXT, filename TEXT, size INTEGER,
+  created_at INTEGER NOT NULL, seen_at INTEGER);
+CREATE INDEX IF NOT EXISTS idx_pair ON messages(sender, recipient, id);`);
+const cols = db.prepare('PRAGMA table_info(messages)').all().map(r => r.name);
+for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER']])
+  if (!cols.includes(c)) db.exec(`ALTER TABLE messages ADD COLUMN ${c} ${def}`);
+const insertMsg = db.prepare('INSERT INTO messages(sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 200`);
+const markSeenStmt = db.prepare('UPDATE messages SET seen_at=? WHERE sender=? AND recipient=? AND id<=? AND seen_at IS NULL');
+const mediaStmt = db.prepare('SELECT * FROM messages WHERE media_id=? LIMIT 1');
+
+// ---------- WebSocket ----------
+const clients = new Map();
+function wsAcceptKey(key) { return crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'); }
+function wsSend(socket, obj) {
+  if (socket.destroyed) return;
+  const data = Buffer.from(JSON.stringify(obj));
+  let header;
+  if (data.length < 126) header = Buffer.from([0x81, data.length]);
+  else if (data.length < 65536) { header = Buffer.alloc(4); header[0] = 0x81; header[1] = 126; header.writeUInt16BE(data.length, 2); }
+  else { header = Buffer.alloc(10); header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(data.length), 2); }
+  socket.write(Buffer.concat([header, data]));
+}
+function sendTo(user, obj) { for (const s of clients.get(user) || []) wsSend(s, obj); }
+function broadcastPresence() {
+  for (const user of Object.keys(USERS)) {
+    const online = {};
+    for (const p of USERS[user].peers) online[p] = (clients.get(p)?.size || 0) > 0;
+    sendTo(user, { type: 'presence', online });
+  }
+}
+function deliverMessage(sender, to, clientId, text, kind, media) {
+  const now = Date.now();
+  const info = insertMsg.run(sender, to, String(clientId || ''), text, kind,
+    media?.id || null, media?.mime || null, media?.filename || null, media?.size || null, now);
+  const out = { type: 'message', id: Number(info.lastInsertRowid), from: sender, sender, to, recipient: to,
+    clientId, client_id: clientId, text, kind, media_id: media?.id || null, mime: media?.mime || null,
+    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null };
+  sendTo(to, out);
+  sendTo(sender, { ...out, type: 'ack' });
+  return out;
+}
+function isGifUrl(s) {
+  try { const u = new URL(s); return u.protocol === 'https:' && (/(^|\.)giphy\.com$/i.test(u.hostname) || /\.gif($|\?)/i.test(u.pathname + u.search)); }
+  catch { return false; }
+}
+function handleWsMessage(user, msg) {
+  if (msg.type === 'send') {
+    const to = String(msg.to || ''), text = String(msg.text || '').slice(0, 4000).trim();
+    if (!USERS[user].peers.includes(to) || !text) return;
+    deliverMessage(user, to, msg.clientId, text, (msg.kind === 'gif' && isGifUrl(text)) ? 'gif' : 'text', null);
+  } else if (msg.type === 'typing') {
+    const to = String(msg.to || '');
+    if (USERS[user].peers.includes(to)) sendTo(to, { type: 'typing', from: user, typing: !!msg.typing });
+  } else if (msg.type === 'seen') {
+    const peer = String(msg.peer || ''), upTo = Number(msg.upToId || 0);
+    if (!USERS[user].peers.includes(peer) || !upTo) return;
+    markSeenStmt.run(Date.now(), peer, user, upTo);
+    sendTo(peer, { type: 'seen', by: user, upToId: upTo });
+  } else if (msg.type === 'call') {
+    const to = String(msg.to || '');
+    if (!USERS[user].peers.includes(to)) return;
+    if (!['offer', 'answer', 'ice', 'end', 'decline', 'busy', 'ringing'].includes(msg.kind)) return;
+    if (JSON.stringify(msg).length > 65536) return;
+    sendTo(to, { type: 'call', from: user, kind: msg.kind, video: !!msg.video,
+      sdp: msg.sdp || null, candidate: msg.candidate || null, callId: String(msg.callId || '').slice(0, 64) });
+  } else if (msg.type === 'ping') sendTo(user, { type: 'pong', t: msg.t });
+}
+function attachWs(socket, user, head) {
+  if (!clients.has(user)) clients.set(user, new Set());
+  clients.get(user).add(socket);
+  socket.setNoDelay(true);
+  let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+  let fragments = [];
+  const cleanup = () => { clients.get(user)?.delete(socket); broadcastPresence(); };
+  socket.on('close', cleanup); socket.on('error', cleanup);
+  socket.on('data', chunk => {
+    buf = Buffer.concat([buf, chunk]);
+    if (buf.length > 1024 * 1024) { socket.destroy(); return; }
+    while (true) {
+      if (buf.length < 2) return;
+      const fin = (buf[0] & 0x80) !== 0, opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let len = buf[1] & 0x7f, off = 2;
+      if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
+      else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
+      const maskLen = masked ? 4 : 0;
+      if (buf.length < off + maskLen + len) return;
+      let payload = buf.subarray(off + maskLen, off + maskLen + len);
+      if (masked) { const mask = buf.subarray(off, off + 4); payload = Buffer.from(payload.map((b, i) => b ^ mask[i % 4])); }
+      buf = buf.subarray(off + maskLen + len);
+      if (opcode === 8) { socket.end(); return; }
+      if (opcode === 9) { socket.write(Buffer.from([0x8a, 0])); continue; }
+      if (opcode === 1 || opcode === 0) {
+        fragments.push(payload);
+        if (fin) { try { handleWsMessage(user, JSON.parse(Buffer.concat(fragments).toString())); } catch {} fragments = []; }
+      }
+    }
+  });
+  wsSend(socket, { type: 'hello', user, peers: USERS[user].peers });
+  broadcastPresence();
+}
+// ---------- media ----------
+const MEDIA_TYPES = {
+  'image/jpeg': { ext: 'jpg', kind: 'image', max: () => MAX_IMAGE },
+  'image/png': { ext: 'png', kind: 'image', max: () => MAX_IMAGE },
+  'image/webp': { ext: 'webp', kind: 'image', max: () => MAX_IMAGE },
+  'image/gif': { ext: 'gif', kind: 'gif', max: () => MAX_IMAGE },
+  'image/heic': { ext: 'heic', kind: 'image', max: () => MAX_IMAGE },
+  'video/mp4': { ext: 'mp4', kind: 'video', max: () => MAX_VIDEO },
+  'video/webm': { ext: 'webm', kind: 'video', max: () => MAX_VIDEO },
+  'video/quicktime': { ext: 'mov', kind: 'video', max: () => MAX_VIDEO },
+};
+function handleUpload(req, res, url) {
+  const user = parseSession(req);
+  const to = url.searchParams.get('to') || '';
+  const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  const spec = MEDIA_TYPES[mime];
+  if (!user || !USERS[user].peers.includes(to)) return json(res, 401, { error: 'unauthorized' });
+  if (!spec) return json(res, 415, { error: 'Only photos (jpg/png/webp/gif/heic, 15MB) and videos (mp4/webm/mov, 100MB)' });
+  const max = spec.max();
+  if (Number(req.headers['content-length'] || 0) > max) return json(res, 413, { error: 'File too large' });
+  const mediaId = crypto.randomBytes(16).toString('hex');
+  const filename = String(req.headers['x-filename'] || ('file.' + spec.ext)).slice(0, 120).replace(/[^\w.\- ]/g, '_');
+  const filePath = path.join(UPLOAD_DIR, mediaId + '.' + spec.ext);
+  const out = fs.createWriteStream(filePath);
+  let size = 0, aborted = false;
+  req.on('data', chunk => {
+    size += chunk.length;
+    if (size > max && !aborted) { aborted = true; out.destroy(); fs.rm(filePath, { force: true }, () => {}); json(res, 413, { error: 'File too large' }); req.destroy(); }
+  });
+  req.pipe(out);
+  out.on('finish', () => {
+    if (aborted) return;
+    if (!size) { fs.rm(filePath, { force: true }, () => {}); return json(res, 400, { error: 'Empty file' }); }
+    const caption = String(url.searchParams.get('caption') || '').slice(0, 1000);
+    const msg = deliverMessage(user, to, url.searchParams.get('clientId') || '', caption, spec.kind, { id: mediaId, mime, filename, size });
+    json(res, 200, { ok: true, message: msg });
+  });
+  out.on('error', () => { if (!aborted) json(res, 500, { error: 'Upload failed' }); });
+}
+function handleMedia(req, res, mediaId) {
+  const user = parseSession(req);
+  if (!user) return json(res, 401, { error: 'unauthorized' });
+  if (!/^[a-f0-9]{32}$/.test(mediaId)) return json(res, 404, { error: 'not found' });
+  const row = mediaStmt.get(mediaId);
+  if (!row || (row.sender !== user && row.recipient !== user)) return json(res, 403, { error: 'forbidden' });
+  const ext = MEDIA_TYPES[row.mime]?.ext;
+  const filePath = path.join(UPLOAD_DIR, mediaId + '.' + ext);
+  if (!ext || !fs.existsSync(filePath)) return json(res, 404, { error: 'not found' });
+  const stat = fs.statSync(filePath);
+  const headers = { 'Content-Type': row.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400',
+    'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="${row.filename || 'media'}"` };
+  const range = req.headers.range;
+  if (range) {
+    const m = range.match(/bytes=(\d*)-(\d*)/);
+    let start = m[1] ? Number(m[1]) : 0, end = m[2] ? Number(m[2]) : stat.size - 1;
+    if (start > end || start >= stat.size) { res.writeHead(416); return res.end(); }
+    end = Math.min(end, stat.size - 1);
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+    fs.createReadStream(filePath).pipe(res);
+  }
+}
+
+// ---------- link preview (SSRF-safe) ----------
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  const v = ip.toLowerCase();
+  return v === '::1' || v === '::' || /^fe[89ab]/.test(v) || v.startsWith('fc') || v.startsWith('fd') ||
+    v.startsWith('::ffff:127.') || v.startsWith('::ffff:10.') || v.startsWith('::ffff:192.168.');
+}
+async function assertPublicUrl(u) {
+  if (!['http:', 'https:'].includes(u.protocol)) throw new Error('blocked protocol');
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) throw new Error('blocked host');
+  if (net.isIP(host)) { if (isPrivateIp(host)) throw new Error('blocked private IP'); return; }
+  const addrs = await dns.lookup(host, { all: true });
+  if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) throw new Error('blocked private IP');
+}
+function fetchCapped(u, redirects = 0) {
+  return new Promise(async (resolve, reject) => {
+    try { await assertPublicUrl(u); } catch (e) { return reject(e); }
+    const lib = u.protocol === 'https:' ? https : http;
+    const req = lib.get(u, { headers: { 'User-Agent': 'RajChatLinkPreview/1.0', Accept: 'text/html' }, timeout: 5000 }, resp => {
+      if ([301, 302, 303, 307, 308].includes(resp.statusCode) && resp.headers.location) {
+        resp.resume();
+        if (redirects >= 3) return reject(new Error('too many redirects'));
+        return resolve(fetchCapped(new URL(resp.headers.location, u), redirects + 1));
+      }
+      if (!String(resp.headers['content-type'] || '').includes('text/html')) { resp.resume(); return reject(new Error('not html')); }
+      let data = '', size = 0;
+      resp.on('data', c => { size += c.length; if (size > 512 * 1024) { req.destroy(); resolve(data); } else data += c; });
+      resp.on('end', () => resolve(data));
+    });
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
+    req.on('error', reject);
+  });
+}
+const previewCache = new Map();
+function decodeEntities(s) { return s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"); }
+function metaContent(html, prop) {
+  const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, 'i');
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, 'i');
+  const m = html.match(re) || html.match(re2);
+  return m ? decodeEntities(m[1]).slice(0, 300) : '';
+}
+function youtubeId(u) {
+  if (/(^|\.)youtube\.com$/i.test(u.hostname)) return u.searchParams.get('v') || (u.pathname.match(/\/(?:shorts|embed)\/([\w-]{6,})/) || [])[1] || null;
+  if (u.hostname === 'youtu.be') return u.pathname.slice(1).split('/')[0] || null;
+  return null;
+}
+async function linkPreview(rawUrl) {
+  const u = new URL(rawUrl);
+  await assertPublicUrl(u);
+  if (previewCache.has(u.href)) return previewCache.get(u.href);
+  const out = { url: u.href, domain: u.hostname.replace(/^www\./, ''), title: '', description: '', image: '', youtubeId: youtubeId(u) };
+  try {
+    const html = await fetchCapped(u);
+    out.title = metaContent(html, 'og:title') || decodeEntities(((html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || '')).trim().slice(0, 200);
+    out.description = metaContent(html, 'og:description') || metaContent(html, 'description');
+    const img = metaContent(html, 'og:image');
+    if (img) { try { const iu = new URL(img, u); await assertPublicUrl(iu); out.image = iu.href; } catch {} }
+  } catch (e) { if (/blocked/.test(e.message)) throw e; }
+  if (!out.title) out.title = out.domain;
+  previewCache.set(u.href, out);
+  const t = setTimeout(() => previewCache.delete(u.href), 3600e3); if (t.unref) t.unref();
+  return out;
+}
+// ---------- GIPHY ----------
+async function giphy(kind, q) {
+  const key = process.env.GIPHY_API_KEY;
+  if (!key) { const e = new Error('GIF search needs a free GIPHY API key — set GIPHY_API_KEY in .env (see README). Paste/drop GIF files and GIF links still work.'); e.code = 503; throw e; }
+  const url = kind === 'search'
+    ? `https://api.giphy.com/v1/gifs/search?api_key=${encodeURIComponent(key)}&q=${encodeURIComponent(q)}&limit=24&rating=pg-13`
+    : `https://api.giphy.com/v1/gifs/trending?api_key=${encodeURIComponent(key)}&limit=24&rating=pg-13`;
+  const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
+  if (!r.ok) { const e = new Error('GIPHY request failed'); e.code = 502; throw e; }
+  const data = await r.json();
+  return (data.data || []).map(g => ({ id: g.id, title: String(g.title || 'GIF').slice(0, 120),
+    url: g.images?.downsized_medium?.url || g.images?.original?.url,
+    preview: g.images?.fixed_width_small?.url || g.images?.downsized_medium?.url }))
+    .filter(g => g.url && isGifUrl(g.url));
+}
+// ---------- HTTP ----------
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.json': 'application/json' };
+function json(res, code, obj, headers = {}) {
+  if (res.headersSent) return;
+  res.writeHead(code, { 'Content-Type': 'application/json', ...headers });
+  res.end(JSON.stringify(obj));
+}
+function readBody(req) {
+  return new Promise(resolve => {
+    let d = ''; req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(d || '{}')); } catch { resolve({}); } });
+  });
+}
+function iceServers() {
+  const servers = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+  if (process.env.TURN_URL) servers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USERNAME || undefined, credential: process.env.TURN_CREDENTIAL || undefined });
+  return servers;
+}
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  try {
+    if (url.pathname === '/api/login' && req.method === 'POST') {
+      const { user, password } = await readBody(req);
+      const u = String(user || '').toLowerCase();
+      if (!USERS[u] || !verifyPassword(u, String(password || ''))) return json(res, 401, { error: 'Wrong user or password' });
+      return json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers() },
+        { 'Set-Cookie': `session=${signSession(u)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${30 * 86400}${COOKIE_SECURE ? '; Secure' : ''}` });
+    }
+    if (url.pathname === '/api/logout' && req.method === 'POST')
+      return json(res, 200, { ok: true }, { 'Set-Cookie': 'session=; HttpOnly; Path=/; Max-Age=0' });
+    if (url.pathname === '/api/me') {
+      const u = parseSession(req);
+      return u ? json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers(),
+        peerNames: Object.fromEntries(USERS[u].peers.map(p => [p, USERS[p].name])) }) : json(res, 401, { error: 'not logged in' });
+    }
+    if (url.pathname === '/api/history') {
+      const u = parseSession(req), peer = url.searchParams.get('peer') || '';
+      if (!u || !USERS[u].peers.includes(peer)) return json(res, 401, { error: 'unauthorized' });
+      return json(res, 200, { messages: historyStmt.all(u, peer, peer, u).reverse() });
+    }
+    if (url.pathname === '/api/upload' && req.method === 'POST') return handleUpload(req, res, url);
+    if (url.pathname.startsWith('/api/media/')) return handleMedia(req, res, url.pathname.slice(11));
+    if (url.pathname === '/api/link-preview' && req.method === 'POST') {
+      if (!parseSession(req)) return json(res, 401, { error: 'unauthorized' });
+      const { url: raw } = await readBody(req);
+      try { return json(res, 200, await linkPreview(String(raw || ''))); }
+      catch (e) { return json(res, /blocked/.test(e.message) ? 403 : 400, { error: e.message }); }
+    }
+    if (url.pathname === '/api/gif/trending' || url.pathname === '/api/gif/search') {
+      if (!parseSession(req)) return json(res, 401, { error: 'unauthorized' });
+      try { return json(res, 200, { gifs: await giphy(url.pathname.endsWith('search') ? 'search' : 'trending', String(url.searchParams.get('q') || '').slice(0, 80)) }); }
+      catch (e) { return json(res, e.code || 502, { error: e.message }); }
+    }
+    if (url.pathname === '/healthz') return json(res, 200, { ok: true });
+    const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+    const full = path.join(__dirname, 'public', path.normalize(file));
+    if (!full.startsWith(path.join(__dirname, 'public')) || !fs.existsSync(full) || fs.statSync(full).isDirectory())
+      { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream',
+      'Cache-Control': file === 'index.html' ? 'no-cache' : 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+    fs.createReadStream(full).pipe(res);
+  } catch (e) { json(res, 500, { error: 'server error' }); }
+});
+server.on('upgrade', (req, socket, head) => {
+  const user = parseSession(req);
+  if (!user || !req.headers['sec-websocket-key']) { socket.destroy(); return; }
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+    `Sec-WebSocket-Accept: ${wsAcceptKey(req.headers['sec-websocket-key'])}\r\n\r\n`);
+  attachWs(socket, user, head);
+});
+server.listen(PORT, HOST, () => console.log(`Raj Chat on http://${HOST}:${PORT} db=${DB_PATH} uploads=${UPLOAD_DIR}`));

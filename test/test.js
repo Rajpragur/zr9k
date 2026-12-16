@@ -1,0 +1,173 @@
+'use strict';
+/* End-to-end test: boots server on a test port with throwaway passwords,
+   logs in Raj + Manya + Prakhar, checks WS message/ack/typing/seen/presence,
+   tab isolation (Prakhar cannot message Manya), and history persistence. */
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const PORT = 18099, BASE = `http://127.0.0.1:${PORT}`;
+const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'rajchat-')), 'test.db');
+function hash(pw) {
+  const salt = crypto.randomBytes(16);
+  return `scrypt:${salt.toString('hex')}:${crypto.scryptSync(pw, salt, 32).toString('hex')}`;
+}
+const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DB_PATH: dbPath,
+  SESSION_SECRET: 'test-secret-test-secret-123456',
+  RAJ_PASSWORD_HASH: hash('raj-test-pw'), PRAKHAR_PASSWORD_HASH: hash('prakhar-test-pw'),
+  MANYA_PASSWORD_HASH: hash('manya-test-pw'), GIPHY_API_KEY: '' };
+delete env.GIPHY_API_KEY;
+
+let failures = 0;
+const check = (name, cond) => { console.log((cond ? 'PASS' : 'FAIL') + ' ' + name); if (!cond) failures++; };
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function login(user, password) {
+  const r = await fetch(BASE + '/api/login', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user, password }) });
+  const cookie = (r.headers.get('set-cookie') || '').split(';')[0];
+  return { status: r.status, cookie, body: await r.json() };
+}
+function wsClient(cookie) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Cookie: cookie } });
+    const msgs = [], waiters = [];
+    ws.onmessage = ev => {
+      const m = JSON.parse(ev.data); msgs.push(m);
+      for (let i = waiters.length - 1; i >= 0; i--)
+        if (waiters[i](m)) waiters.splice(i, 1);
+    };
+    ws.onerror = reject;
+    ws.onopen = () => resolve({ ws, msgs,
+      waitFor: (type, timeout = 3000, pred = () => true) => new Promise((res, rej) => {
+        const found = msgs.find(m => m.type === type && pred(m));
+        if (found) return res(found);
+        const t = setTimeout(() => rej(new Error('timeout waiting ' + type)), timeout);
+        waiters.push(m => { if (m.type === type && pred(m)) { clearTimeout(t); res(m); return true; } return false; });
+      }),
+      send: o => ws.send(JSON.stringify(o)) });
+  });
+}
+
+(async () => {
+  const server = spawn('node', ['server.js'], { cwd: path.join(__dirname, '..'), env });
+  server.stdout.on('data', d => process.stdout.write('[server] ' + d));
+  server.stderr.on('data', d => process.stderr.write('[server] ' + d));
+  try {
+    for (let i = 0; i < 50; i++) {
+      try { if ((await fetch(BASE + '/healthz')).ok) break; } catch {}
+      await wait(100);
+    }
+    check('healthz', (await fetch(BASE + '/healthz')).ok);
+    check('wrong password rejected', (await login('raj', 'nope')).status === 401);
+    const raj = await login('raj', 'raj-test-pw');
+    const manya = await login('manya', 'manya-test-pw');
+    const prakhar = await login('prakhar', 'prakhar-test-pw');
+    check('raj login + peers', raj.status === 200 && raj.body.peers.join() === 'prakhar,manya');
+    check('manya peers only raj', manya.body.peers.join() === 'raj');
+    check('prakhar peers only raj', prakhar.body.peers.join() === 'raj');
+
+    const rajWs = await wsClient(raj.cookie);
+    const manyaWs = await wsClient(manya.cookie);
+    const prakharWs = await wsClient(prakhar.cookie);
+    await rajWs.waitFor('hello'); await manyaWs.waitFor('hello');
+    const pres = await rajWs.waitFor('presence', 3000, m => m.online.manya === true);
+    check('presence shows manya online', pres.online.manya === true);
+
+    const t0 = Date.now();
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'c1', text: 'hello manya' });
+    const delivered = await manyaWs.waitFor('message');
+    const latency = Date.now() - t0;
+    check(`raj->manya delivered (${latency}ms)`, delivered.text === 'hello manya' && delivered.from === 'raj');
+    const ack = await rajWs.waitFor('ack');
+    check('raj got ack with id', ack.clientId === 'c1' && ack.id === delivered.id);
+
+    manyaWs.send({ type: 'typing', to: 'raj', typing: true });
+    check('typing indicator', (await rajWs.waitFor('typing')).from === 'manya');
+    manyaWs.send({ type: 'seen', peer: 'raj', upToId: delivered.id });
+    check('seen receipt', (await rajWs.waitFor('seen')).by === 'manya');
+
+    // isolation: prakhar -> manya must be dropped
+    prakharWs.send({ type: 'send', to: 'manya', clientId: 'x1', text: 'should not arrive' });
+    await wait(400);
+    check('prakhar cannot message manya', !manyaWs.msgs.some(m => m.text === 'should not arrive'));
+
+    manyaWs.send({ type: 'send', to: 'raj', clientId: 'c2', text: 'hi raj' });
+    await wait(300);
+    const hist = await (await fetch(BASE + '/api/history?peer=manya',
+      { headers: { Cookie: raj.cookie } })).json();
+    check('history persisted (2 msgs)', hist.messages.length === 2 &&
+      hist.messages[0].text === 'hello manya' && hist.messages[1].text === 'hi raj');
+    check('seen_at persisted', !!hist.messages[0].seen_at);
+    const forbidden = await fetch(BASE + '/api/history?peer=manya',
+      { headers: { Cookie: prakhar.cookie } });
+    check('prakhar history access to manya blocked', forbidden.status === 401);
+
+    // --- media upload: raj -> manya photo, isolation for prakhar ---
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const up = await fetch(BASE + '/api/upload?to=manya&clientId=up1', { method: 'POST',
+      headers: { Cookie: raj.cookie, 'Content-Type': 'image/png', 'X-Filename': 'pic.png' }, body: png });
+    const upBody = await up.json();
+    check('photo upload ok', up.status === 200 && upBody.message.kind === 'image' && !!upBody.message.media_id);
+    const mediaMsg = await manyaWs.waitFor('message', 3000, m => m.kind === 'image');
+    check('photo delivered over WS', mediaMsg.media_id === upBody.message.media_id);
+    const mediaUrl = BASE + '/api/media/' + upBody.message.media_id;
+    const asManya = await fetch(mediaUrl, { headers: { Cookie: manya.cookie } });
+    check('recipient can fetch media', asManya.status === 200 && (await asManya.arrayBuffer()).byteLength === png.length);
+    const asPrakhar = await fetch(mediaUrl, { headers: { Cookie: prakhar.cookie } });
+    check('third user blocked from media (403)', asPrakhar.status === 403);
+    check('unauthenticated media blocked (401)', (await fetch(mediaUrl)).status === 401);
+    const badMime = await fetch(BASE + '/api/upload?to=manya', { method: 'POST',
+      headers: { Cookie: raj.cookie, 'Content-Type': 'application/x-msdownload' }, body: Buffer.from('MZ') });
+    check('disallowed mime rejected (415)', badMime.status === 415);
+    const isoUp = await fetch(BASE + '/api/upload?to=manya', { method: 'POST',
+      headers: { Cookie: prakhar.cookie, 'Content-Type': 'image/png' }, body: png });
+    check('prakhar cannot upload to manya (401)', isoUp.status === 401);
+    const ranged = await fetch(mediaUrl, { headers: { Cookie: raj.cookie, Range: 'bytes=0-3' } });
+    check('media range request (206, video seeking)', ranged.status === 206);
+
+    // --- link preview SSRF protection ---
+    for (const evil of ['http://127.0.0.1:8080/admin', 'http://localhost/admin', 'http://169.254.169.254/latest/meta-data/', 'http://10.0.0.1/', 'file:///etc/passwd']) {
+      const r = await fetch(BASE + '/api/link-preview', { method: 'POST',
+        headers: { Cookie: raj.cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: evil }) });
+      check('SSRF blocked: ' + evil, r.status === 403 || r.status === 400);
+    }
+    check('link preview requires auth', (await fetch(BASE + '/api/link-preview', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com' }) })).status === 401);
+
+    // --- call signaling relay + isolation ---
+    rajWs.send({ type: 'call', to: 'manya', kind: 'offer', video: true, callId: 'call1', sdp: { type: 'offer', sdp: 'fake-sdp' } });
+    const offer = await manyaWs.waitFor('call', 3000, m => m.kind === 'offer');
+    check('call offer relayed raj->manya', offer.from === 'raj' && offer.video === true && offer.sdp.sdp === 'fake-sdp');
+    manyaWs.send({ type: 'call', to: 'raj', kind: 'answer', callId: 'call1', sdp: { type: 'answer', sdp: 'fake-answer' } });
+    check('call answer relayed manya->raj', (await rajWs.waitFor('call', 3000, m => m.kind === 'answer')).from === 'manya');
+    rajWs.send({ type: 'call', to: 'manya', kind: 'ice', callId: 'call1', candidate: { candidate: 'candidate:1' } });
+    check('ICE candidate relayed', (await manyaWs.waitFor('call', 3000, m => m.kind === 'ice')).candidate.candidate === 'candidate:1');
+    prakharWs.send({ type: 'call', to: 'manya', kind: 'offer', callId: 'evil', sdp: { type: 'offer', sdp: 'x' } });
+    await wait(400);
+    check('prakhar call to manya dropped (isolation)', !manyaWs.msgs.some(m => m.type === 'call' && m.from === 'prakhar'));
+    rajWs.send({ type: 'call', to: 'manya', kind: 'end', callId: 'call1' });
+    check('call end relayed', (await manyaWs.waitFor('call', 3000, m => m.kind === 'end')).from === 'raj');
+
+    // --- GIF: no-key fallback + GIF URL message flow ---
+    const gifNoKey = await fetch(BASE + '/api/gif/trending', { headers: { Cookie: raj.cookie } });
+    const gifBody = await gifNoKey.json();
+    check('GIF picker no-key graceful 503', gifNoKey.status === 503 && /GIPHY_API_KEY/.test(gifBody.error));
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'gif1', kind: 'gif', text: 'https://media.giphy.com/media/abc/giphy.gif' });
+    const gifMsg = await manyaWs.waitFor('message', 3000, m => m.kind === 'gif');
+    check('GIF URL message delivered as gif kind', gifMsg.text.includes('giphy.com'));
+    // GIF file upload
+    const gifUp = await fetch(BASE + '/api/upload?to=manya&clientId=gifup', { method: 'POST',
+      headers: { Cookie: raj.cookie, 'Content-Type': 'image/gif', 'X-Filename': 'fun.gif' },
+      body: Buffer.from('GIF89a123456') });
+    check('GIF file upload ok (kind gif)', gifUp.status === 200 && (await gifUp.json()).message.kind === 'gif');
+
+    rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
+  } finally {
+    server.kill();
+  }
+  console.log(failures === 0 ? '\nALL TESTS PASSED' : `\n${failures} FAILURES`);
+  process.exit(failures ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

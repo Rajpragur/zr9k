@@ -1,0 +1,1 @@
+{"description":"Ultra-low-latency private texting for Raj, Prakhar, Manya. Zero dependencies, Node >=22.","engines":{"node":">=22"},"name":"raj-chat-websocket","private":true,"scripts":{"hash":"node scripts/hash-password.js","start":"node server.js","test":"node test/test.js"},"version":"1.0.0"}
