@@ -21,8 +21,9 @@ const $ = s => document.querySelector(s);
 //  1. kb-open = vv.height shrank >140px below the largest height seen
 //     (keyboard+accessory is ~340px; Safari toolbar show/hide is <~100px).
 //  2. CSS only applies --app-height/offset while .kb-open; keyboard closed
-//     the app is 100lvh (full screen, under Safari's floating pill / flush
-//     in PWA standalone), so no dead zone below the composer.
+//     the app is 100dvh (currently-visible height). v8 100lvh overshot the
+//     visible area and cut the composer off at the bottom; dvh keeps it
+//     fully visible, bottom at the safe-area inset, no gap, no cut.
 let lastAppH = 0, lastAppOffset = -1, maxAppH = 0;
 function syncAppHeight() {
   const vv = window.visualViewport;
@@ -759,7 +760,7 @@ function notify(m) {
   if (Notification.permission === 'granted')
     new Notification(NAMES[m.from], { body: m.kind === 'text' ? m.text : '📷 Media', icon: '/icon.svg' });
 }
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {}); // never stale SW/CSS
 fetch(api('/api/me'), { credentials: 'include' }).then(async r => { if (r.ok) start(await r.json()); });
 
 // ----- WebRTC 1:1 voice/video calls (signaling over WebSocket) -----

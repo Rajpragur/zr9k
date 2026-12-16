@@ -320,16 +320,20 @@ function wsClient(cookie) {
     check('gap: kb-open from shrink vs max height seen, not innerHeight (iOS shrinks it too)',
       appJs.includes('maxAppH - h > 140') && appJs.includes('if (h > maxAppH) maxAppH = h') &&
       !appJs.includes('window.innerHeight - h > 80'));
-    check('gap: keyboard closed app is 100lvh full screen, no toolbar dead zone',
-      css.includes('#login,#app{height:100vh;height:100lvh;'));
+    check('composer not cut: keyboard closed app is 100dvh visible height, no 100lvh overshoot',
+      css.includes('#login,#app{height:100vh;height:100dvh;') && !css.includes('100lvh{') && !/height:100lvh/.test(css));
+    check('kb-open header keeps status-bar safe-area (no overlap with time)',
+      css.includes('.kb-open header{padding-top:calc(6px + env(safe-area-inset-top))}'));
+    check('SW never stale: updateViaCache none + forced update check',
+      appJs.includes("updateViaCache: 'none'") && appJs.includes('r.update()'));
     check('gap: composer bottom padding is safe-area only, no stacked extra',
       css.includes('#composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}') &&
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=10 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v10'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=10') && html.includes('/app.js?v=10'));
+    check('cache bust: SW version + asset ?v=11 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v11'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=11') && html.includes('/app.js?v=11'));
     check('clean SVG call/video icons, no emoji icons',
       html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
       (html.match(/<svg /g) || []).length >= 7 &&

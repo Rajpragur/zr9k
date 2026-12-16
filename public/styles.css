@@ -275,13 +275,16 @@ header{padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px;min-h
    only the composer visible at the top of the screen. */
 html,body{height:100%}
 body{height:100%}
-/* Keyboard closed: full screen height (100lvh = toolbar-hidden height).
-   Sizing to vv.height here left Safari's bottom-toolbar zone as ~80-120px
-   of black body below the composer. 100lvh puts the composer flush at the
-   screen bottom (safe-area padding only); in PWA standalone there is no
-   Safari pill, in a Safari tab the floating pill overlays that zone. */
-#login,#app{height:100vh;height:100lvh;will-change:transform}
-#callOverlay,#lightbox{height:100vh;height:100lvh}
+/* Keyboard closed: 100dvh = *currently visible* height (dynamic toolbar).
+   v8 used 100lvh (toolbar-hidden height): it overshoots the visible area
+   while Safari's toolbar / home-indicator zone is present, pushing the
+   composer below the fold -- only its top half showed, cut off at the
+   screen bottom. 100dvh tracks the visible viewport as the toolbar
+   shows/hides (and equals full height in PWA standalone), so the composer
+   is fully visible with its bottom exactly at the safe-area inset:
+   no black gap (v7 bug) and no cut-off (v8-v10 bug). */
+#login,#app{height:100vh;height:100dvh;will-change:transform}
+#callOverlay,#lightbox{height:100vh;height:100dvh}
 /* Keyboard open only: exactly the visual viewport, translated by its pan. */
 .kb-open #login,.kb-open #app{height:var(--app-height,100dvh);
   transform:translateY(var(--app-offset,0px))}
@@ -292,8 +295,10 @@ body{height:100%}
 #composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
 /* Keyboard open: visible top is below the status bar and composer bottom is
    above the keyboard accessory bar, so safe-area padding would double-count. */
-.kb-open header{padding-top:6px}
-.kb-open .side-head{padding-top:10px}
+/* kb-open: keep status-bar safe-area -- vv top sits under the iOS status
+   bar (viewport-fit=cover), dropping it overlaps header with time/battery */
+.kb-open header{padding-top:calc(6px + env(safe-area-inset-top))}
+.kb-open .side-head{padding-top:calc(10px + env(safe-area-inset-top))}
 .kb-open #composer{padding-bottom:6px}
 .kb-open #login{padding-top:20px;padding-bottom:20px}
 
