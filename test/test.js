@@ -338,9 +338,22 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=12 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v12'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=12') && html.includes('/app.js?v=12') && html.includes('/config.js?v=12'));
+    check('cache bust: SW version + asset ?v=13 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v13'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=13') && html.includes('/app.js?v=13') && html.includes('/config.js?v=13'));
+    check('GIF button compact pill, centred on 44px composer row',
+      css.includes('#gifBtn{min-width:38px;min-height:0;height:32px') &&
+      css.includes('margin-bottom:6px') && css.includes('font-size:10.5px'));
+    check('attach kb-open: blur + suppress kb-open + delayed picker (no midway sheet)',
+      appJs.includes('kbSuppressed = true') && appJs.includes('document.activeElement?.blur()') &&
+      appJs.includes("classList.remove('kb-open')") &&
+      appJs.includes("setTimeout(() => { syncAppHeight(); $('#fileInput').click(); }, 340)") &&
+      appJs.includes("!kbSuppressed && maxAppH - h > 140"));
+    check('attach return: change/cancel/focus reset layout, composer back at bottom',
+      appJs.includes("addEventListener('cancel', resetAfterPicker)") &&
+      appJs.includes('function resetAfterPicker()') &&
+      appJs.includes("window.addEventListener('focus'") &&
+      appJs.includes("e.target.id !== 'fileInput'"));
     check('clean SVG call/video icons, no emoji icons',
       html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
       (html.match(/<svg /g) || []).length >= 7 &&

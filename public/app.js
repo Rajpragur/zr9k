@@ -25,12 +25,22 @@ const $ = s => document.querySelector(s);
 //     visible area and cut the composer off at the bottom; dvh keeps it
 //     fully visible, bottom at the safe-area inset, no gap, no cut.
 let lastAppH = 0, lastAppOffset = -1, maxAppH = 0;
+// While the iOS file picker is being opened from a keyboard-open composer,
+// kb-open must stay OFF: the keyboard dismisses for the sheet, and a stale
+// kb-open shrink/translate leaves the sheet anchored midway up the screen
+// and the composer stranded there after cancel. Cleared on picker return
+// (change/cancel/focus) or when the user focuses an input again.
+let kbSuppressed = false;
 function syncAppHeight() {
   const vv = window.visualViewport;
   const h = Math.round(vv ? vv.height : window.innerHeight);
   const offset = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
   if (h > maxAppH) maxAppH = h;
-  if (h === lastAppH && offset === lastAppOffset) return;
+  if (h === lastAppH && offset === lastAppOffset) {
+    // Still re-apply kb-open: kbSuppressed may have flipped with no resize.
+    document.documentElement.classList.toggle('kb-open', !kbSuppressed && maxAppH - h > 140);
+    return;
+  }
   const shrank = lastAppH && h < lastAppH - 40;
   lastAppH = h; lastAppOffset = offset;
   const root = document.documentElement;
@@ -38,7 +48,7 @@ function syncAppHeight() {
   root.style.setProperty('--app-offset', offset + 'px');
   // Keyboard open: drop home-indicator/status safe-area padding so the
   // composer sits flush above the keyboard accessory bar, header flush top.
-  root.classList.toggle('kb-open', maxAppH - h > 140);
+  root.classList.toggle('kb-open', !kbSuppressed && maxAppH - h > 140);
   if (shrank) { // keyboard opening: stay pinned to latest message
     const el = document.querySelector('#messages');
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 260)
@@ -55,7 +65,7 @@ if (window.visualViewport) {
 window.addEventListener('resize', syncAppHeight);
 window.addEventListener('orientationchange', () => { maxAppH = 0; lastAppH = 0; syncAppHeight(); setTimeout(syncAppHeight, 120); setTimeout(syncAppHeight, 350); });
 // Keyboard animation settles over ~300ms; re-sync through it.
-document.addEventListener('focusin', () => { syncAppHeight(); setTimeout(syncAppHeight, 100); setTimeout(syncAppHeight, 320); });
+document.addEventListener('focusin', e => { if (e.target.id !== 'fileInput') kbSuppressed = false; syncAppHeight(); setTimeout(syncAppHeight, 100); setTimeout(syncAppHeight, 320); });
 document.addEventListener('focusout', () => { setTimeout(syncAppHeight, 60); setTimeout(syncAppHeight, 320); });
 // Split deploy runtime config (see public/config.js + DEPLOY.md).
 // Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
@@ -679,8 +689,41 @@ function uploadFile(file) {
   xhr.onerror = () => { row.dataset.failed = 'Upload failed'; refreshOutgoingStatus(); };
   xhr.send(file);
 }
-$('#attachBtn').onclick = () => $('#fileInput').click();
-$('#fileInput').addEventListener('change', e => { for (const f of e.target.files) uploadFile(f); e.target.value = ''; });
+// Attach while keyboard open (iOS): tapping + with the composer raised made
+// the Photo Library sheet anchor midway, because iOS dismisses the keyboard
+// for the picker while our kb-open shrink/translate was still applied.
+// Fix: blur first, force kb-open off (suppressed so resize events during the
+// keyboard-close animation can't re-add it), wait for the layout to settle
+// at the bottom (~keyboard animation), THEN open the picker so it anchors
+// to the settled composer. 340ms is inside the user-activation window.
+// Keyboard already closed (desktop / no focus): open immediately, no delay.
+let attachPending = false;
+function resetAfterPicker() {
+  kbSuppressed = false; attachPending = false;
+  syncAppHeight(); setTimeout(syncAppHeight, 60); setTimeout(syncAppHeight, 320);
+}
+$('#attachBtn').onclick = () => {
+  if (attachPending) return;
+  const kbOpen = document.documentElement.classList.contains('kb-open') ||
+    ['input', 'gifSearch'].includes(document.activeElement?.id);
+  if (!kbOpen) { $('#fileInput').click(); return; }
+  attachPending = true;
+  kbSuppressed = true;
+  document.activeElement?.blur();
+  document.documentElement.classList.remove('kb-open');
+  syncAppHeight();
+  setTimeout(() => { syncAppHeight(); $('#fileInput').click(); }, 340);
+  // Safety: if no change/cancel/focus ever arrives, don't stay suppressed.
+  setTimeout(() => { if (attachPending) resetAfterPicker(); }, 60000);
+};
+$('#fileInput').addEventListener('change', e => { resetAfterPicker(); for (const f of e.target.files) uploadFile(f); e.target.value = ''; });
+$('#fileInput').addEventListener('cancel', resetAfterPicker);
+// Picker dismissed without change/cancel (older iOS): returning focus /
+// visibility means we're back -- composer must settle at the bottom.
+window.addEventListener('focus', () => { if (kbSuppressed) resetAfterPicker(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && kbSuppressed) resetAfterPicker();
+});
 document.addEventListener('paste', e => {
   if (!me) return;
   for (const item of e.clipboardData?.items || [])
