@@ -285,5 +285,23 @@ body{height:100%}
    above the keyboard accessory bar, so safe-area padding would double-count. */
 .kb-open header{padding-top:6px}
 .kb-open .side-head{padding-top:10px}
-.kb-open #composer{padding-bottom:8px}
+.kb-open #composer{padding-bottom:6px}
 .kb-open #login{padding-top:20px;padding-bottom:20px}
+
+/* clean SVG icons (phone/video/mic/speaker), currentColor stroke */
+.icon-btn svg{width:22px;height:22px;display:block}
+header .icon-btn{display:grid;place-items:center;color:var(--fg)}
+.call-btn{display:grid;place-items:center}
+.call-btn svg{width:26px;height:26px;display:block}
+.call-btn.off{position:relative}
+.call-btn.off::after{content:"";position:absolute;left:14px;right:14px;top:50%;height:2px;
+  background:currentColor;transform:rotate(-45deg);border-radius:2px}
+/* keyboard open: composer flush, minimal gap above Safari accessory bar.
+   The zr9k.in pill + up/down/check bar are Safari chrome, not page UI:
+   they disappear in PWA standalone (Add to Home Screen). */
+.kb-open #composer{padding-top:6px}
+.kb-open #typing{min-height:0;padding-top:0;padding-bottom:0}
+@media(display-mode:standalone){
+  #composer{padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+  .kb-open #composer{padding-bottom:6px}
+}

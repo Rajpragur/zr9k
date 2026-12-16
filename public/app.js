@@ -829,7 +829,6 @@ $('#muteBtn').onclick = () => {
   muted = !muted;
   localStream?.getAudioTracks().forEach(t => t.enabled = !muted);
   $('#muteBtn').classList.toggle('off', muted);
-  $('#muteBtn').textContent = muted ? '🔇' : '🎙️';
 };
 $('#cameraBtn').onclick = () => {
   camOff = !camOff;

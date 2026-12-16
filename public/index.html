@@ -11,7 +11,8 @@
 <link rel="apple-touch-icon" href="/icon.svg">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<link rel="stylesheet" href="/styles.css?v=6">
+<meta name="apple-mobile-web-app-title" content="Raj Chat">
+<link rel="stylesheet" href="/styles.css?v=7">
 </head><body>
 <section id="login">
   <div class="login-card">
@@ -32,8 +33,8 @@
       <button id="backBtn" aria-label="Back">‹</button>
       <div class="head-avatar avatar" id="headAvatar" aria-hidden="true"></div><div class="head-title"><div id="peerName"></div><div id="status"></div></div>
       <span id="latencyPill" class="latency-pill" title="Live round-trip latency">--ms</span>
-      <button id="audioCallBtn" class="icon-btn" title="Voice call">📞</button>
-      <button id="videoCallBtn" class="icon-btn" title="Video call">📹</button>
+      <button id="audioCallBtn" class="icon-btn" title="Voice call" aria-label="Voice call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+      <button id="videoCallBtn" class="icon-btn" title="Video call" aria-label="Video call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></button>
     </header>
     <main id="messages"></main>
     <div id="typing" hidden></div>
@@ -65,13 +66,13 @@
   <video id="localVideo" autoplay playsinline muted></video>
   <div id="callInfo"><div id="callName"></div><div id="callState"></div><div id="callTimer"></div></div>
   <div id="callControls">
-    <button id="acceptBtn" class="call-btn accept" hidden>📞</button>
-    <button id="muteBtn" class="call-btn" title="Mute">🎙️</button>
-    <button id="cameraBtn" class="call-btn" title="Camera">📹</button>
-    <button id="speakerBtn" class="call-btn" title="Speaker">🔊</button>
-    <button id="endBtn" class="call-btn end" title="End call">📞</button>
+    <button id="acceptBtn" class="call-btn accept" aria-label="Accept call" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
+    <button id="muteBtn" class="call-btn" title="Mute" aria-label="Mute"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg></button>
+    <button id="cameraBtn" class="call-btn" title="Camera" aria-label="Camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 8-6 4 6 4V8Z"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg></button>
+    <button id="speakerBtn" class="call-btn" title="Speaker" aria-label="Speaker"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg></button>
+    <button id="endBtn" class="call-btn end" title="End call" aria-label="End call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
   </div>
 </div>
-<script src="/config.js?v=6"></script>
-<script src="/app.js?v=6"></script>
+<script src="/config.js?v=7"></script>
+<script src="/app.js?v=7"></script>
 </body></html>

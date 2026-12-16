@@ -300,11 +300,19 @@ function wsClient(cookie) {
       css.includes('html,body{height:100%}') &&
       css.includes('#login,#app{height:100dvh;height:var(--app-height,100dvh);'));
     check('iOS kb: kb-open drops double safe-area padding',
-      appJs.includes("classList.toggle('kb-open'") && css.includes('.kb-open #composer{padding-bottom:8px}'));
+      appJs.includes("classList.toggle('kb-open'") && css.includes('.kb-open #composer{padding-bottom:6px}'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=6 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v6'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=6') && html.includes('/app.js?v=6'));
+    check('cache bust: SW version + asset ?v=7 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v7'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=7') && html.includes('/app.js?v=7'));
+    check('clean SVG call/video icons, no emoji icons',
+      html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
+      (html.match(/<svg /g) || []).length >= 7 &&
+      !html.includes('📞') && !html.includes('📹') && !appJs.includes('🔇'));
+    check('PWA standalone: manifest + apple capable + status bar (no Safari chrome)',
+      html.includes('apple-mobile-web-app-capable') &&
+      html.includes('apple-mobile-web-app-status-bar-style') &&
+      css.includes('@media(display-mode:standalone)'));
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();
