@@ -10,11 +10,25 @@ const $ = s => document.querySelector(s);
 // Fix: size to vv.height AND translateY(vv.offsetTop) so the app exactly
 // covers the visible region [offsetTop, offsetTop + height]: header at the
 // visible top, composer glued just above keyboard + accessory bar.
-let lastAppH = 0, lastAppOffset = -1;
+//
+// Gap bug (v7 screenshot, ~45px black under composer, keyboard open AND
+// ~120px closed): kb-open was detected via `innerHeight - vv.height > 80`,
+// but on iOS innerHeight shrinks WITH the keyboard, so the difference stays
+// ~0, kb-open never applied, and composer kept padding-bottom
+// calc(8px + safe-area 34px) = 42px of dead black above the accessory bar.
+// Closed, sizing #app to vv.height also leaves Safari's bottom-toolbar
+// zone (~80-115px) as black body below the app. Fixes:
+//  1. kb-open = vv.height shrank >140px below the largest height seen
+//     (keyboard+accessory is ~340px; Safari toolbar show/hide is <~100px).
+//  2. CSS only applies --app-height/offset while .kb-open; keyboard closed
+//     the app is 100lvh (full screen, under Safari's floating pill / flush
+//     in PWA standalone), so no dead zone below the composer.
+let lastAppH = 0, lastAppOffset = -1, maxAppH = 0;
 function syncAppHeight() {
   const vv = window.visualViewport;
   const h = Math.round(vv ? vv.height : window.innerHeight);
   const offset = Math.max(0, Math.round(vv ? vv.offsetTop : 0));
+  if (h > maxAppH) maxAppH = h;
   if (h === lastAppH && offset === lastAppOffset) return;
   const shrank = lastAppH && h < lastAppH - 40;
   lastAppH = h; lastAppOffset = offset;
@@ -23,7 +37,7 @@ function syncAppHeight() {
   root.style.setProperty('--app-offset', offset + 'px');
   // Keyboard open: drop home-indicator/status safe-area padding so the
   // composer sits flush above the keyboard accessory bar, header flush top.
-  root.classList.toggle('kb-open', window.innerHeight - h > 80);
+  root.classList.toggle('kb-open', maxAppH - h > 140);
   if (shrank) { // keyboard opening: stay pinned to latest message
     const el = document.querySelector('#messages');
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 260)
@@ -38,7 +52,7 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('scroll', syncAppHeight);
 }
 window.addEventListener('resize', syncAppHeight);
-window.addEventListener('orientationchange', () => { syncAppHeight(); setTimeout(syncAppHeight, 120); setTimeout(syncAppHeight, 350); });
+window.addEventListener('orientationchange', () => { maxAppH = 0; lastAppH = 0; syncAppHeight(); setTimeout(syncAppHeight, 120); setTimeout(syncAppHeight, 350); });
 // Keyboard animation settles over ~300ms; re-sync through it.
 document.addEventListener('focusin', () => { syncAppHeight(); setTimeout(syncAppHeight, 100); setTimeout(syncAppHeight, 320); });
 document.addEventListener('focusout', () => { setTimeout(syncAppHeight, 60); setTimeout(syncAppHeight, 320); });

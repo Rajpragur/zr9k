@@ -296,15 +296,25 @@ function wsClient(cookie) {
     check('iOS kb: visualViewport scroll listener (pan without resize)',
       appJs.includes("visualViewport.addEventListener('scroll', syncAppHeight)") &&
       appJs.includes("visualViewport.addEventListener('resize', syncAppHeight)"));
-    check('iOS kb: body full height, only #app/#login sized to visual viewport',
+    check('iOS kb: body full height, #app/#login visual-viewport sized only kb-open',
       css.includes('html,body{height:100%}') &&
-      css.includes('#login,#app{height:100dvh;height:var(--app-height,100dvh);'));
+      css.includes('.kb-open #login,.kb-open #app{height:var(--app-height,100dvh);'));
     check('iOS kb: kb-open drops double safe-area padding',
       appJs.includes("classList.toggle('kb-open'") && css.includes('.kb-open #composer{padding-bottom:6px}'));
+    // --- gap under composer (keyboard open + closed) ---
+    check('gap: kb-open from shrink vs max height seen, not innerHeight (iOS shrinks it too)',
+      appJs.includes('maxAppH - h > 140') && appJs.includes('if (h > maxAppH) maxAppH = h') &&
+      !appJs.includes('window.innerHeight - h > 80'));
+    check('gap: keyboard closed app is 100lvh full screen, no toolbar dead zone',
+      css.includes('#login,#app{height:100vh;height:100lvh;'));
+    check('gap: composer bottom padding is safe-area only, no stacked extra',
+      css.includes('#composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}') &&
+      !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
+      !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=7 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v7'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=7') && html.includes('/app.js?v=7'));
+    check('cache bust: SW version + asset ?v=8 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v8'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=8') && html.includes('/app.js?v=8'));
     check('clean SVG call/video icons, no emoji icons',
       html.includes('id="audioCallBtn"') && html.includes('stroke="currentColor"') &&
       (html.match(/<svg /g) || []).length >= 7 &&
