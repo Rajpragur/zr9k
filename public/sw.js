@@ -2,7 +2,7 @@
 // Bump VERSION on every frontend deploy so phones pick up new CSS/JS:
 // new SW bytes -> install -> skipWaiting -> old caches purged -> clients claimed.
 // index.html also cache-busts assets with ?v=<VERSION number>.
-const VERSION = 'zr9k-v16';
+const VERSION = 'zr9k-v17';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
   const keys = await caches.keys();
@@ -27,9 +27,17 @@ self.addEventListener('push', e => {
     // Already looking at the app: the live UI shows it, no banner needed.
     const wins = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     if (wins.some(w => w.visibilityState === 'visible')) return;
+    // Unique tag per message (server sends msg-<sender>-<id>): a shared
+    // tag made iOS silently replace the on-screen banner, so follow-up
+    // messages never banner-ed while one was visible. Unique tags stack
+    // (iOS groups them under the app) and each one banners; renotify
+    // covers any same-tag repeat. Fallback tag is unique too, never a
+    // constant that would collapse unrelated pushes.
     await self.registration.showNotification(d.title, {
       body: d.body, icon: '/icon.svg', badge: '/icon.svg',
-      tag: d.tag || 'raj-chat', renotify: true,
+      tag: d.tag || ('raj-chat-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8)),
+      renotify: d.renotify !== false, silent: false,
+      timestamp: d.timestamp || Date.now(),
       data: { url: d.url || '/', peer: d.peer || null },
     });
   })());

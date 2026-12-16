@@ -11,7 +11,9 @@
      base64url topics (e.g. "msg-manya", length 9 == 1 mod 4, is not a
      valid base64url length; other short topics are also refused in the
      wild). Always send a 32-char base64url SHA-256 hash of the topic:
-     stable per conversation (collapse still works), always canonical.
+     canonical for Apple. Callers pass a UNIQUE topic per message/call
+     (msg-<sender>-<id>) so queued pushes never collapse into one; only
+     a network-retry of the same push reuses its topic and collapses.
    - JWT refresh: Apple says don't refresh the VAPID JWT more than once
      per hour. Cache one JWT per (aud, sub, key) and reuse it; exp is
      12h out, cache refreshes after 50 minutes.
@@ -91,7 +93,8 @@ function vapidJwt(endpoint, subject, publicKeyB64, privateKeyB64, nowMs = Date.n
 
 // RFC 8030 Topic: <=32 chars, URL-safe base64 alphabet. Apple additionally
 // refuses short/non-canonical values with 400 BadWebPushTopic, so hash any
-// topic to a fixed 32-char base64url string (stable => collapse preserved).
+// topic to a fixed 32-char base64url string. Uniqueness comes from the
+// caller's topic (per message/call), hashing only canonicalises it.
 function pushTopic(topic) {
   if (!topic) return null;
   return crypto.createHash('sha256').update(String(topic)).digest('base64url').slice(0, 32);
@@ -156,8 +159,8 @@ const URGENCIES = ['very-low', 'low', 'normal', 'high'];
    log: it contains no keys, endpoint token, or payload. 404/410 means the
    subscription is gone (caller prunes). Throws only on local/config
    errors. One retry on a network-level failure (fetch failed / timeout):
-   a duplicate banner is better than a lost one, Topic collapses queued
-   copies. */
+   a duplicate banner is better than a lost one; the retry reuses the
+   same per-message Topic, so Apple collapses the duplicate if queued. */
 async function sendPush(subscription, payload, vapid, opts = {}) {
   const host = new URL(subscription.endpoint).hostname;
   const body = encryptPayload(subscription, payload);

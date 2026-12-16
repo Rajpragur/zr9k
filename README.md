@@ -100,7 +100,7 @@ Other hosts work too (Fly.io Mumbai `bom`, Railway/Render with a volume) — any
 ## Honest limits
 
 - No end-to-end encryption for messages/media in v1 (TLS in transit; server disk can read DB/uploads). Calls are WebRTC-encrypted peer-to-peer.
-- Web push notifications: implemented zero-dependency (`push.js`, VAPID + RFC 8291). Server pushes on message/call when the recipient has no live socket (stale >7s counts offline; SW suppresses the banner if the app is visible). iPhone needs Home Screen install (iOS 16.4+) + tap Enable in the banner. Tapping a notification opens that chat; a call notification opens the app but the call itself only rings live if the caller is still calling when it opens.
+- Web push notifications: implemented zero-dependency (`push.js`, VAPID + RFC 8291). Server pushes on message/call when the recipient is not reachable (client reports hidden immediately on backgrounding; stale >3.5s also counts offline; SW suppresses the banner if the app is visible). Unique notification tag + Topic per message/call with renotify, so every message banners instead of silently replacing the previous one. iPhone needs Home Screen install (iOS 16.4+) + tap Enable in the banner. Tapping a notification opens that chat; a call notification opens the app but the call itself only rings live if the caller is still calling when it opens.
 - Instagram/X embeds are preview cards, not inline players (their embed scripts are blocked for privacy/safety; YouTube uses privacy-enhanced nocookie embed).
 - HEIC photos upload fine but some browsers can't display them inline (iPhone Safari can).
 

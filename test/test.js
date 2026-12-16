@@ -445,9 +445,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=16 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v16'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=16') && html.includes('/app.js?v=16') && html.includes('/config.js?v=16'));
+    check('cache bust: SW version + asset ?v=17 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v17'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=17') && html.includes('/app.js?v=17') && html.includes('/config.js?v=17'));
     check('push frontend: banner + permission + subscribe flow + SW handlers',
       html.includes('id="pushBanner"') && html.includes('id="pushBtn"') &&
       appJs.includes('Notification.requestPermission()') &&
@@ -457,6 +457,33 @@ function wsClient(cookie) {
       swJs.includes("addEventListener('push'") &&
       swJs.includes("addEventListener('notificationclick'") &&
       swJs.includes('showNotification') && swJs.includes("visibilityState === 'visible'"));
+    // --- banner collapse fix: unique tag/Topic per message, renotify ---
+    const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    check('push: unique tag+Topic per message (msg-<sender>-<id>), renotify, urgency high',
+      serverJs.includes('const pushTag = `msg-${sender}-${out.id}`') &&
+      serverJs.includes('tag: pushTag, renotify: true') &&
+      serverJs.includes("{ ttl: 86400, urgency: 'high', topic: pushTag }") &&
+      !serverJs.includes("tag: 'msg-' + sender") &&
+      !serverJs.includes("topic: 'msg-' + sender"));
+    check('push: unique tag+Topic per call, renotify, urgency high',
+      serverJs.includes("'call-' + user + '-'") &&
+      serverJs.includes('tag: callTag, renotify: true') &&
+      serverJs.includes("{ ttl: 60, urgency: 'high', topic: callTag }") &&
+      !serverJs.includes("tag: 'call-' + user,"));
+    check('push SW: renotify + unique fallback tag (no constant collapse tag)',
+      swJs.includes('renotify: d.renotify !== false') &&
+      swJs.includes("'raj-chat-' + Date.now()") &&
+      !swJs.includes("tag: d.tag || 'raj-chat'"));
+    check('push latency: hidden reported at once, stale window 3.5s',
+      appJs.includes("type: 'visibility'") && appJs.includes('pagehide') &&
+      serverJs.includes('socket._hidden = !msg.visible') &&
+      serverJs.includes('!sock._hidden') &&
+      serverJs.includes('ONLINE_STALE_MS = 3500'));
+    manyaWs.send({ type: 'visibility', visible: false });
+    manyaWs.send({ type: 'visibility', visible: true });
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'vis1', text: 'after visibility' });
+    const visMsg = await manyaWs.waitFor('message', 3000, m => m.clientId === 'vis1');
+    check('visibility msgs handled, messaging unaffected', visMsg.text === 'after visibility');
     // --- long-press menu backend: pin/unpin + delete-for-everyone ---
     rajWs.send({ type: 'send', to: 'manya', clientId: 'pin1', text: 'pin me please' });
     const pinMsg = await manyaWs.waitFor('message', 3000, m => m.clientId === 'pin1');

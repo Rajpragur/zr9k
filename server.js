@@ -175,14 +175,17 @@ const VAPID = {
 const pushEnabled = !!(VAPID.publicKey && VAPID.privateKey);
 if (!pushEnabled) console.warn('WARN: VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY not set — push notifications off (node scripts/gen-vapid.js)');
 // A socket counts as reachable only if it spoke recently. The client pings
-// every 2s while visible and pauses when hidden; iOS suspends background
-// PWAs, leaving zombie sockets. Stale >7s => treat as offline, send push
-// (the SW suppresses the banner if a window is actually visible).
-const ONLINE_STALE_MS = 7000;
+// every 2s while visible, pauses when hidden, and now reports visibility
+// explicitly: a hidden socket is unreachable immediately (push fires at
+// once instead of waiting out a stale window — that wait was ~2s of banner
+// latency). Stale >3.5s (one missed ping + grace) also counts offline for
+// zombie sockets iOS leaves behind when it suspends the background PWA
+// (the SW still suppresses the banner if a window is actually visible).
+const ONLINE_STALE_MS = 3500;
 function userReachable(user) {
   const now = Date.now();
   for (const sock of clients.get(user) || [])
-    if (!sock.destroyed && now - (sock._lastActivity || 0) < ONLINE_STALE_MS) return true;
+    if (!sock.destroyed && !sock._hidden && now - (sock._lastActivity || 0) < ONLINE_STALE_MS) return true;
   return false;
 }
 function sendPushTo(user, payload, opts = {}) {
@@ -223,17 +226,33 @@ function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
     reply_to: quote ? quote.id : null, reply_quote: quote };
   sendTo(to, out);
   sendTo(sender, { ...out, type: 'ack' });
-  if (!userReachable(to))
+  if (!userReachable(to)) {
+    // Unique tag AND Topic per message: a shared tag ('msg-<sender>') made
+    // iOS silently replace the visible banner instead of banner-ing again,
+    // and a shared Topic collapsed queued pushes to only the latest.
+    // Unique per message => every message banners (renotify) and queues;
+    // iOS still groups them under the app in Notification Centre. The
+    // retry inside sendPush reuses this topic, so a network-retry
+    // duplicate still collapses instead of double-banner-ing.
+    const pushTag = `msg-${sender}-${out.id}`;
     sendPushTo(to, { title: USERS[sender].name, body: pushPreview(kind, text),
-      tag: 'msg-' + sender, url: '/?peer=' + sender, peer: sender },
-      { ttl: 86400, urgency: 'high', topic: 'msg-' + sender });
+      tag: pushTag, renotify: true, timestamp: now,
+      url: '/?peer=' + sender, peer: sender },
+      { ttl: 86400, urgency: 'high', topic: pushTag });
+  }
   return out;
 }
 function isGifUrl(s) {
   try { const u = new URL(s); return u.protocol === 'https:' && (/(^|\.)giphy\.com$/i.test(u.hostname) || /\.gif($|\?)/i.test(u.pathname + u.search)); }
   catch { return false; }
 }
-function handleWsMessage(user, msg) {
+function handleWsMessage(user, msg, socket) {
+  if (msg.type === 'visibility') {
+    // Client backgrounded/foregrounded: hidden => push immediately,
+    // visible => reachable again without waiting for the next ping.
+    if (socket) { socket._hidden = !msg.visible; if (msg.visible) socket._lastActivity = Date.now(); }
+    return;
+  }
   if (msg.type === 'send') {
     const to = String(msg.to || ''), text = String(msg.text || '').slice(0, 4000).trim();
     if (!USERS[user].peers.includes(to) || !text) return;
@@ -276,11 +295,17 @@ function handleWsMessage(user, msg) {
     if (JSON.stringify(msg).length > 65536) return;
     sendTo(to, { type: 'call', from: user, kind: msg.kind, video: !!msg.video,
       sdp: msg.sdp || null, candidate: msg.candidate || null, callId: String(msg.callId || '').slice(0, 64) });
-    if (msg.kind === 'offer' && !userReachable(to))
+    if (msg.kind === 'offer' && !userReachable(to)) {
+      // Unique tag/Topic per call so a second call banners again instead
+      // of silently replacing the previous call's notification.
+      const callTag = 'call-' + user + '-' +
+        (String(msg.callId || '').replace(/[^\w-]/g, '').slice(0, 48) || Date.now());
       sendPushTo(to, { title: USERS[user].name,
         body: msg.video ? 'Incoming video call' : 'Incoming voice call',
-        tag: 'call-' + user, url: '/?peer=' + user, peer: user, call: true },
-        { ttl: 60, urgency: 'high', topic: 'call-' + user });
+        tag: callTag, renotify: true, timestamp: Date.now(),
+        url: '/?peer=' + user, peer: user, call: true },
+        { ttl: 60, urgency: 'high', topic: callTag });
+    }
   } else if (msg.type === 'ping') sendTo(user, { type: 'pong', t: msg.t, seq: msg.seq, serverTime: Date.now() });
 }
 function attachWs(socket, user, head) {
@@ -312,7 +337,7 @@ function attachWs(socket, user, head) {
       if (opcode === 9) { socket.write(Buffer.from([0x8a, 0])); continue; }
       if (opcode === 1 || opcode === 0) {
         fragments.push(payload);
-        if (fin) { try { handleWsMessage(user, JSON.parse(Buffer.concat(fragments).toString())); } catch {} fragments = []; }
+        if (fin) { try { handleWsMessage(user, JSON.parse(Buffer.concat(fragments).toString()), socket); } catch {} fragments = []; }
       }
     }
   });

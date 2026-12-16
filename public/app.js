@@ -732,7 +732,8 @@ function startPing() {
 }
 function connect() {
   ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
-  ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing(); };
+  ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing();
+    ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden })); };
   ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear();
     const pill = $('#latencyPill');
     if (pill) { if (lastGoodMs !== null) pill.classList.add('stale');
@@ -971,6 +972,13 @@ $('#fileInput').addEventListener('cancel', resetAfterPicker);
 window.addEventListener('focus', () => { if (kbSuppressed) resetAfterPicker(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && kbSuppressed) resetAfterPicker();
+  // Tell the server at once: hidden => push notifications immediately
+  // (no waiting out the stale-socket window), visible => reachable.
+  if (ws?.readyState === 1)
+    ws.send(JSON.stringify({ type: 'visibility', visible: document.visibilityState === 'visible' }));
+});
+window.addEventListener('pagehide', () => {
+  if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'visibility', visible: false }));
 });
 document.addEventListener('paste', e => {
   if (!me) return;
