@@ -255,6 +255,14 @@ function wsClient(cookie) {
     check('latency pill in header', html.includes('id="latencyPill"') && css.includes('.latency-pill.good') && css.includes('.latency-pill.ok') && css.includes('.latency-pill.bad'));
     check('client ping every 2s, median of last 5', appJs.includes('setInterval(ping, 2000)') && appJs.includes('rttSamples') && appJs.includes('median < 80') && appJs.includes('median < 150'));
     check('ack latency in message meta briefly', appJs.includes('Delivered · ${ackMs}ms') && appJs.includes('sentAt'));
+    // --- mobile responsiveness (static checks) ---
+    check('viewport meta viewport-fit=cover', html.includes('width=device-width,initial-scale=1,viewport-fit=cover'));
+    check('hidden panes actually hidden (no display override)', css.includes('[hidden]{display:none!important}'));
+    check('100dvh + visualViewport keyboard height', css.includes('100dvh') && css.includes('--app-height') && appJs.includes('visualViewport') && appJs.includes('syncAppHeight'));
+    check('no horizontal overflow guards', css.includes('overflow-x:hidden') && css.includes('min-width:0') && css.includes('max-width:100%'));
+    check('mobile single pane + back button', css.includes('@media(max-width:760px)') && css.includes('#app.chat-open #chatPane{display:flex}') && css.includes('#backBtn{display:block}'));
+    check('composer safe-area + 44px targets + 16px input', css.includes('env(safe-area-inset-bottom)') && css.includes('#send{width:44px;height:44px}') && css.includes('#input{font-size:16px'));
+    check('header pill/call fit + gif sheet + call wrap', css.includes('.latency-pill{font-size:10px') && css.includes('grid-template-columns:repeat(3,minmax(0,1fr))') && css.includes('#callControls{flex-wrap:wrap') || css.includes('flex-wrap:wrap'));
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();

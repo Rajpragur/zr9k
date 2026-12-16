@@ -131,3 +131,73 @@ header{display:flex;align-items:center;gap:6px;padding:calc(10px + env(safe-area
 .latency-pill.good{color:#1a9e4b;background:rgba(52,199,89,.14)}
 .latency-pill.ok{color:#b7791f;background:rgba(255,204,0,.18)}
 .latency-pill.bad{color:#d70015;background:rgba(255,59,48,.14)}
+
+/* Mobile responsiveness hardening (phone audit) */
+html,body{width:100%;max-width:100%;overflow-x:hidden;overscroll-behavior:none}
+body{height:100vh;height:100dvh;height:var(--app-height,100dvh)}
+[hidden]{display:none!important}
+#login,#app{height:100vh;height:100dvh;height:var(--app-height,100dvh);width:100%;max-width:100%}
+#app{max-width:min(1180px,100%)}
+#login{padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));overflow-y:auto}
+.login-card{width:min(340px,100%)}
+#userPick button,#password,#loginBtn{min-height:48px}
+#password{font-size:16px;width:100%}
+#sidebar,#chatPane{min-height:0;min-width:0}
+#tabs{overflow-y:auto;-webkit-overflow-scrolling:touch}
+.tab{min-height:64px}
+#logout{min-width:44px;min-height:44px}
+header{min-height:60px;flex:none;min-width:0}
+.head-title{min-width:0;overflow:hidden}
+#peerName,#status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#backBtn{min-width:44px;min-height:44px;flex:none}
+.icon-btn{min-width:44px;min-height:44px;display:grid;place-items:center;flex:none}
+.latency-pill{flex:none}
+#messages{min-height:0;min-width:0;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right))}
+.row,.row-inner,.bubble,.quote{min-width:0;max-width:100%}
+.bubble{overflow-wrap:anywhere}
+.quote .q-text{max-width:min(300px,52vw)}
+.media-wrap,.link-card{max-width:min(420px,100%)}
+.yt-wrap{width:min(480px,100%)}
+#typing{flex:none}
+#composer{flex:none;width:100%;min-width:0;padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+#input{font-size:16px;min-height:44px}
+#send{width:44px;height:44px}
+.gif-btn{min-width:44px;min-height:44px}
+#replyBar{flex:none;min-width:0}
+#replyCancel{min-width:44px;min-height:44px}
+#gifPicker{flex:none;max-height:46dvh;overflow:hidden;display:flex;flex-direction:column}
+#gifSearch{font-size:16px;min-height:44px;min-width:0}
+#gifClose{min-width:44px;min-height:44px}
+#gifGrid{grid-template-columns:repeat(3,minmax(0,1fr));max-height:none;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#gifGrid img{height:96px}
+#lightboxClose{width:44px;height:44px}
+#callOverlay{height:100dvh;height:var(--app-height,100dvh);overflow:hidden}
+#localVideo{width:min(110px,28vw)}
+#callInfo{padding:0 16px}
+#callName{overflow-wrap:anywhere}
+#callControls{flex-wrap:wrap;padding:0 max(12px,env(safe-area-inset-left)) 0 max(12px,env(safe-area-inset-right));gap:12px}
+.call-btn{width:60px;height:60px;flex:none}
+@media(max-width:760px){
+  #app{margin:0}
+  #sidebar{width:100%;flex:1}
+  #chatPane{width:100%;flex:1}
+  header{gap:2px;padding-left:max(6px,env(safe-area-inset-left));padding-right:max(6px,env(safe-area-inset-right))}
+  .head-title{text-align:left;padding-left:2px}
+  #peerName{font-size:16px}
+  .latency-pill{font-size:10px;padding:3px 6px}
+  .icon-btn{font-size:19px}
+  #messages{padding-top:12px;padding-bottom:12px}
+  .row-inner{max-width:86%}
+  .bubble{font-size:16px;padding:9px 13px}
+  #composer{gap:2px}
+  #gifGrid img{height:88px}
+}
+@media(max-width:360px){
+  .row-inner{max-width:90%}
+  .latency-pill{padding:2px 5px}
+  #status{display:none}
+  .call-btn{width:54px;height:54px;font-size:22px}
+  #callControls{gap:8px}
+  #userPick{gap:6px}
+  #userPick button{padding:10px 4px;font-size:15px}
+}

@@ -1,5 +1,18 @@
 'use strict';
 const $ = s => document.querySelector(s);
+// Mobile keyboard / browser-chrome resize: track visual viewport so the
+// composer stays glued above the keyboard instead of being pushed off-screen.
+function syncAppHeight() {
+  const h = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  document.documentElement.style.setProperty('--app-height', h + 'px');
+}
+syncAppHeight();
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncAppHeight);
+  window.visualViewport.addEventListener('scroll', syncAppHeight);
+}
+window.addEventListener('resize', syncAppHeight);
+window.addEventListener('orientationchange', () => setTimeout(syncAppHeight, 100));
 // Split deploy runtime config (see public/config.js + DEPLOY.md).
 // Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
 // On qx7m.chat (Vercel) it auto-points at api.qx7m.chat (AWS Mumbai).
