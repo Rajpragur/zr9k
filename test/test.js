@@ -70,16 +70,15 @@ function wsClient(cookie) {
     // --- Web Push crypto unit checks (RFC 8291 Appendix A vector) ---
     const rfcSub = { endpoint: 'https://push.example.net/push/abc', keys: {
       p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
-      auth: 'BTBHMqHH6r4Tts7J_aSIgg' } };
+      auth: 'BTBZMqHH6r4Tts7J_aSIgg' } };
     const rfcBody = pushLib.encryptPayload(rfcSub, 'When I grow up, I want to be a watermelon', {
       salt: Buffer.from('DGv6ra1nlYgDCS1FRnbzlw', 'base64url'),
       ephemeralPrivateKey: Buffer.from('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw', 'base64url') });
-    check('push RFC8291: salt+rs+idlen+sender key header, single-record length',
-      rfcBody.subarray(0, 16).equals(Buffer.from('DGv6ra1nlYgDCS1FRnbzlw', 'base64url')) &&
-      rfcBody.readUInt32BE(16) === 4096 && rfcBody[20] === 65 &&
-      rfcBody.subarray(21, 86).toString('base64url') ===
-        'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8' &&
-      rfcBody.length === 86 + 41 + 1 + 16);
+    check('push RFC8291: body byte-exact vs RFC section 5 example',
+      rfcBody.toString('base64url') ===
+        'DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27ml' +
+        'mlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPT' +
+        'pK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN');
     const jwt = pushLib.vapidJwt(rfcSub.endpoint, 'mailto:test@example.com',
       testVapid.publicKey, testVapid.privateKey);
     const [jh, jp, js] = jwt.split('.');
@@ -92,19 +91,60 @@ function wsClient(cookie) {
         { key: vpubKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(js, 'base64url')) &&
       JSON.parse(Buffer.from(jp, 'base64url')).aud === 'https://push.example.net' &&
       JSON.parse(Buffer.from(jh, 'base64url')).alg === 'ES256');
+    // Apple: aud is exactly https://web.push.apple.com, JWT reused (Apple
+    // says refresh at most hourly), Topic hashed to canonical 32-char
+    // base64url (short topics like msg-manya get 400 BadWebPushTopic).
+    const appleSub = { ...rfcSub, endpoint: 'https://web.push.apple.com/Qtoken123' };
+    const ajwt1 = pushLib.vapidJwt(appleSub.endpoint, 'mailto:test@example.com',
+      testVapid.publicKey, testVapid.privateKey);
+    const ajwt2 = pushLib.vapidJwt(appleSub.endpoint, 'mailto:test@example.com',
+      testVapid.publicKey, testVapid.privateKey);
+    const aClaims = JSON.parse(Buffer.from(ajwt1.split('.')[1], 'base64url'));
+    check('push Apple JWT: aud=web.push.apple.com, exp<24h, sub mailto, cached/reused',
+      aClaims.aud === 'https://web.push.apple.com' &&
+      aClaims.exp > Date.now() / 1000 && aClaims.exp < Date.now() / 1000 + 86400 &&
+      aClaims.sub === 'mailto:test@example.com' && ajwt1 === ajwt2 &&
+      JSON.parse(Buffer.from(ajwt1.split('.')[0], 'base64url')).typ === 'JWT');
+    check('push Topic: hashed 32-char base64url, stable, distinct per topic',
+      /^[A-Za-z0-9_-]{32}$/.test(pushLib.pushTopic('msg-manya')) &&
+      pushLib.pushTopic('msg-manya') === pushLib.pushTopic('msg-manya') &&
+      pushLib.pushTopic('msg-manya') !== pushLib.pushTopic('msg-prakhar') &&
+      pushLib.pushTopic('') === null);
     let pushFetch = null;
     const realFetch = global.fetch;
     global.fetch = async (url, opts) => { pushFetch = { url, opts };
-      return { status: 410, text: async () => '' }; };
-    const sendRes = await pushLib.sendPush(rfcSub, '{"title":"Raj"}',
-      { ...testVapid, subject: 'mailto:test@example.com' }, { ttl: 60, topic: 'msg-raj' });
-    global.fetch = realFetch;
-    check('push send: vapid auth header, aes128gcm, TTL/Topic, status surfaced for prune',
-      sendRes.status === 410 &&
+      return { status: 400, headers: { get: h => h === 'apns-id' ? 'test-apns-id' : null },
+        text: async () => '{"reason":"BadWebPushTopic"}' }; };
+    const sendRes = await pushLib.sendPush(appleSub, '{"title":"Raj"}',
+      { ...testVapid, subject: 'mailto:test@example.com' }, { ttl: 86400, topic: 'msg-manya' });
+    check('push send Apple: vapid t=/k=, aes128gcm, TTL/Urgency, hashed Topic, reason+apns-id surfaced',
+      sendRes.status === 400 && sendRes.reason === 'BadWebPushTopic' &&
+      sendRes.apnsId === 'test-apns-id' && sendRes.host === 'web.push.apple.com' &&
       pushFetch.opts.headers.Authorization.startsWith('vapid t=') &&
       pushFetch.opts.headers.Authorization.includes(', k=' + testVapid.publicKey) &&
       pushFetch.opts.headers['Content-Encoding'] === 'aes128gcm' &&
-      pushFetch.opts.headers.TTL === '60' && pushFetch.opts.headers.Topic === 'msg-raj');
+      pushFetch.opts.headers['Content-Type'] === 'application/octet-stream' &&
+      pushFetch.opts.headers['Content-Length'] === String(pushFetch.opts.body.length) &&
+      pushFetch.opts.headers.TTL === '86400' && pushFetch.opts.headers.Urgency === 'high' &&
+      pushFetch.opts.headers.Topic === pushLib.pushTopic('msg-manya'));
+    // Network failure: one retry, then success; persistent failure throws
+    // with host + cause code only (no endpoint token / keys).
+    let attempts = 0;
+    global.fetch = async () => { attempts++;
+      if (attempts === 1) { const e = new Error('fetch failed'); e.cause = { code: 'ECONNRESET' }; throw e; }
+      return { status: 201, headers: { get: () => null }, text: async () => '' }; };
+    const retryRes = await pushLib.sendPush(appleSub, '{"title":"Raj"}',
+      { ...testVapid, subject: 'mailto:test@example.com' }, { retryDelayMs: 1 });
+    check('push send: retries once on fetch failed, then 201', retryRes.status === 201 && attempts === 2);
+    global.fetch = async () => { const e = new Error('fetch failed'); e.cause = { code: 'ENOTFOUND' }; throw e; };
+    let fetchErr = null;
+    try { await pushLib.sendPush(appleSub, '{"title":"Raj"}',
+      { ...testVapid, subject: 'mailto:test@example.com' }, { retryDelayMs: 1 }); }
+    catch (e) { fetchErr = e; }
+    global.fetch = realFetch;
+    check('push send: persistent fetch failure throws host+cause, no token/keys',
+      !!fetchErr && fetchErr.message.includes('web.push.apple.com') &&
+      fetchErr.message.includes('ENOTFOUND') && !fetchErr.message.includes('Qtoken123'));
     check('wrong password rejected', (await login('raj', 'nope')).status === 401);
     const raj = await login('raj', 'raj-test-pw');
     const manya = await login('manya', 'manya-test-pw');

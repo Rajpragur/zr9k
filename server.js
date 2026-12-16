@@ -168,9 +168,9 @@ function broadcastPresence() {
 }
 // ---------- Web Push (iPhone PWA notifications) ----------
 const VAPID = {
-  publicKey: process.env.VAPID_PUBLIC_KEY || '',
-  privateKey: process.env.VAPID_PRIVATE_KEY || '',
-  subject: process.env.VAPID_SUBJECT || 'mailto:rajpragur@gmail.com',
+  publicKey: (process.env.VAPID_PUBLIC_KEY || '').trim(),
+  privateKey: (process.env.VAPID_PRIVATE_KEY || '').trim(),
+  subject: (process.env.VAPID_SUBJECT || 'mailto:rajpragur@gmail.com').trim(),
 };
 const pushEnabled = !!(VAPID.publicKey && VAPID.privateKey);
 if (!pushEnabled) console.warn('WARN: VAPID_PUBLIC_KEY/VAPID_PRIVATE_KEY not set — push notifications off (node scripts/gen-vapid.js)');
@@ -192,9 +192,15 @@ function sendPushTo(user, payload, opts = {}) {
   for (const row of subs) {
     const subscription = { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } };
     pushLib.sendPush(subscription, JSON.stringify(payload), VAPID, opts)
-      .then(({ status }) => {
+      .then(({ status, body, reason, apnsId, host }) => {
         if (status === 404 || status === 410) pushDeleteStmt.run(row.endpoint); // gone: prune
-        else if (status >= 400) console.warn(`push to ${user} failed: HTTP ${status}`);
+        // Log the push service's own reason (Apple: {"reason":"BadWebPushTopic"}
+        // etc.) + apns-id + host. Never log endpoint token, keys, or payload.
+        else if (status >= 400)
+          console.warn(`push to ${user} via ${host} failed: HTTP ${status}` +
+            (reason ? ` reason=${reason}` : '') +
+            (apnsId ? ` apns-id=${apnsId}` : '') +
+            (body && !reason ? ` body=${body.slice(0, 200)}` : ''));
       })
       .catch(e => console.warn(`push to ${user} error: ${e.message}`));
   }
