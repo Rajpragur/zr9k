@@ -4,6 +4,8 @@ const NAMES = { raj: 'Raj', prakhar: 'Prakhar', manya: 'Manya' };
 let me = null, peers = [], active = null, ws = null, iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
 let selectedUser = 'raj';
 const unread = {}, online = {}, seenUpTo = {};
+const msgStore = new Map(); // id -> message (for reply quotes)
+let replyTarget = null; // Instagram-style: message being replied to
 for (const u of Object.keys(NAMES)) {
   const b = document.createElement('button');
   b.textContent = NAMES[u]; if (u === 'raj') b.className = 'sel';
@@ -44,7 +46,7 @@ function renderTabs() {
   $('#status').textContent = online[active] ? 'online' : 'offline';
 }
 function openChat(peer, focusMobile) {
-  active = peer; unread[peer] = 0; renderTabs(); loadHistory(peer);
+  active = peer; unread[peer] = 0; cancelReply(); renderTabs(); loadHistory(peer);
   if (focusMobile) $('#app').classList.add('chat-open');
   if (window.innerWidth > 760) $('#input').focus();
 }
@@ -85,6 +87,16 @@ function maybeDateSeparator(ts) {
   $('#messages').appendChild(sep);
 }
 function scrollDown() { const el = $('#messages'); el.scrollTop = el.scrollHeight; }
+function nearBottom() {
+  const el = $('#messages');
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+}
+// Instagram rule: sending a REPLY stays at the current scroll level
+// (where the replied message was) unless already at the bottom.
+// Normal sends always scroll down, as before.
+function scrollAfterSend(isReply, wasAtBottom) {
+  if (!isReply || wasAtBottom) scrollDown();
+}
 function markSeen(peer, upToId) {
   if (!upToId || (seenUpTo[peer] || 0) >= upToId) return;
   seenUpTo[peer] = upToId;
@@ -112,7 +124,7 @@ async function addLinkPreview(row, url) {
       const f = document.createElement('iframe');
       f.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(p.youtubeId);
       f.allow = 'accelerometer; autoplay; encrypted-media; picture-in-picture'; f.allowFullscreen = true; f.loading = 'lazy';
-      wrap.appendChild(f); row.querySelector('.row-inner').insertBefore(wrap, row.querySelector('.meta')); scrollDown(); return;
+      wrap.appendChild(f); row.querySelector('.row-inner').insertBefore(wrap, row.querySelector('.meta')); if (nearBottom()) scrollDown(); return;
     }
     const card = document.createElement('a');
     card.className = 'link-card'; card.href = p.url; card.target = '_blank'; card.rel = 'noopener noreferrer';
@@ -123,7 +135,7 @@ async function addLinkPreview(row, url) {
     if (p.description) { const d = document.createElement('div'); d.className = 'lc-desc'; d.textContent = p.description; body.appendChild(d); }
     const dom = document.createElement('div'); dom.className = 'lc-domain'; dom.textContent = p.domain; body.appendChild(dom);
     card.appendChild(body);
-    row.querySelector('.row-inner').insertBefore(card, row.querySelector('.meta')); scrollDown();
+    row.querySelector('.row-inner').insertBefore(card, row.querySelector('.meta')); if (nearBottom()) scrollDown();
   } catch {}
 }
 function openLightbox(kind, src) {
@@ -134,6 +146,73 @@ function openLightbox(kind, src) {
 }
 $('#lightboxClose').onclick = () => { $('#lightbox').hidden = true; $('#lightboxBody').innerHTML = ''; };
 $('#lightbox').addEventListener('click', e => { if (e.target.id === 'lightbox') $('#lightboxClose').click(); });
+function quoteSnippet(q) {
+  if (!q) return '';
+  let t = String(q.text || '').trim();
+  if (q.kind === 'image') return t || 'Photo';
+  if (q.kind === 'video') return t || 'Video';
+  if (q.kind === 'gif') return 'GIF';
+  if (/^https?:\/\/\S+$/.test(t)) {
+    try { return new URL(t).hostname.replace(/^www\./, ''); } catch {}
+  }
+  return t.slice(0, 140);
+}
+function quoteThumb(q) {
+  // thumbnail for photo/gif, small video preview, icon for link/text
+  if ((q.kind === 'image' || q.kind === 'gif') && (q.media_id || isGifUrl(String(q.text || '')))) {
+    const img = document.createElement('img');
+    img.src = q.media_id ? '/api/media/' + q.media_id : q.text;
+    img.alt = ''; img.loading = 'lazy';
+    return img;
+  }
+  if (q.kind === 'video' && q.media_id) {
+    const v = document.createElement('video');
+    v.src = '/api/media/' + q.media_id; v.muted = true; v.playsInline = true; v.preload = 'metadata';
+    return v;
+  }
+  if (/https?:\/\//.test(String(q.text || ''))) {
+    const i = document.createElement('span'); i.className = 'q-icon'; i.textContent = '🔗'; return i;
+  }
+  return null;
+}
+function buildQuote(q) {
+  const el = document.createElement('div');
+  el.className = 'quote'; el.dataset.replyTo = q.id;
+  el.title = 'Go to original message';
+  const thumb = quoteThumb(q); if (thumb) el.appendChild(thumb);
+  const sender = document.createElement('span'); sender.className = 'q-sender';
+  sender.textContent = NAMES[q.sender] || q.sender;
+  const text = document.createElement('span'); text.className = 'q-text';
+  text.textContent = quoteSnippet(q);
+  el.append(sender, text);
+  return el;
+}
+function startReply(m) {
+  if (!m || !m.id) return; // only acked/history messages can be replied to
+  replyTarget = { id: m.id, sender: m.sender, kind: m.kind || 'text',
+    text: m.text || '', media_id: m.media_id || null, mime: m.mime || null };
+  $('#replyBarSender').textContent = 'Replying to ' + (NAMES[m.sender] || m.sender);
+  $('#replyBarText').textContent = quoteSnippet(replyTarget);
+  const thumbBox = $('#replyBarThumb'); thumbBox.innerHTML = '';
+  const thumb = quoteThumb(replyTarget); if (thumb) thumbBox.appendChild(thumb);
+  $('#replyBar').hidden = false;
+  $('#input').focus(); // opens keyboard on phone
+}
+function cancelReply() {
+  replyTarget = null;
+  const bar = document.querySelector('#replyBar');
+  if (bar) bar.hidden = true;
+}
+$('#replyCancel').onclick = () => { cancelReply(); $('#input').focus(); };
+function jumpToOriginal(id) {
+  const row = document.querySelector(`.row[data-id="${CSS.escape(String(id))}"]`);
+  if (!row) return;
+  row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  row.classList.remove('reply-flash');
+  void row.offsetWidth; // restart animation
+  row.classList.add('reply-flash');
+  setTimeout(() => row.classList.remove('reply-flash'), 1300);
+}
 function addBubble(m, mine) {
   maybeDateSeparator(m.created_at);
   const row = document.createElement('div');
@@ -143,8 +222,12 @@ function addBubble(m, mine) {
   if (cid) row.dataset.clientId = cid;
   row.dataset.ts = m.created_at;
   row.title = fmtFull(m.created_at);
+  if (m.id) msgStore.set(m.id, { ...m, sender: m.sender || (mine ? me : active) });
   const inner = document.createElement('div'); inner.className = 'row-inner';
   row.appendChild(inner);
+  const quote = m.reply_quote || (m.reply_to && msgStore.get(m.reply_to)
+    ? { ...msgStore.get(m.reply_to) } : null);
+  if (quote) inner.appendChild(buildQuote(quote));
   const kind = m.kind || 'text';
   if (kind === 'image' || kind === 'video' || kind === 'gif') {
     const wrap = document.createElement('div'); wrap.className = 'media-wrap';
@@ -152,7 +235,7 @@ function addBubble(m, mine) {
     const el = document.createElement(kind === 'video' ? 'video' : 'img');
     el.src = src; el.loading = 'lazy';
     if (kind === 'video') { el.controls = true; el.playsInline = true; el.preload = 'metadata'; }
-    el.onload = scrollDown;
+    el.onload = () => { if (nearBottom()) scrollDown(); };
     wrap.appendChild(el);
     if (m.uploading) { const bar = document.createElement('div'); bar.className = 'upload-bar'; wrap.appendChild(bar); }
     wrap.onclick = e => { if (kind !== 'video') openLightbox('image', src); };
@@ -160,7 +243,7 @@ function addBubble(m, mine) {
     if (m.text && kind !== 'gif') { const cap = document.createElement('div'); cap.className = 'caption'; linkify(cap, m.text); inner.appendChild(cap); }
   } else if (m.text && isGifUrl(m.text.trim())) {
     const wrap = document.createElement('div'); wrap.className = 'media-wrap';
-    const img = document.createElement('img'); img.src = m.text.trim(); img.loading = 'lazy'; img.onload = scrollDown;
+    const img = document.createElement('img'); img.src = m.text.trim(); img.loading = 'lazy'; img.onload = () => { if (nearBottom()) scrollDown(); };
     wrap.appendChild(img); wrap.onclick = () => openLightbox('image', img.src);
     inner.appendChild(wrap);
   } else {
@@ -178,6 +261,13 @@ function addBubble(m, mine) {
   const full = document.createElement('div'); full.className = 'full-ts';
   full.textContent = fmtFull(m.created_at);
   inner.appendChild(full);
+  const rIcon = document.createElement('div'); rIcon.className = 'reply-icon';
+  rIcon.textContent = '↩'; rIcon.setAttribute('aria-hidden', 'true');
+  row.appendChild(rIcon);
+  const rBtn = document.createElement('button'); rBtn.className = 'reply-btn';
+  rBtn.textContent = '↩'; rBtn.title = 'Reply'; rBtn.setAttribute('aria-label', 'Reply');
+  rBtn.onclick = e => { e.stopPropagation(); startReply(msgStore.get(Number(row.dataset.id))); };
+  row.appendChild(rBtn);
   const ts = document.createElement('div'); ts.className = 'ts';
   ts.textContent = fmtTime(m.created_at);
   ts.setAttribute('aria-hidden', 'true');
@@ -220,7 +310,8 @@ function animateReveal(target) {
   el.addEventListener('pointerdown', e => {
     if (e.button !== undefined && e.button !== 0) return;
     cancelAnimationFrame(revealRaf); revealVel = 0;
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: null, held: false };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, mode: null, held: false,
+      row: e.target.closest('.row'), dx: 0, replyArmed: false };
     clearHold();
     holdTimer = setTimeout(() => {
       if (drag && !drag.mode) {
@@ -244,11 +335,14 @@ function animateReveal(target) {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.mode) {
       if (Math.abs(dx) > 9 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-        drag.mode = dx < 0 ? 'reveal' : 'ignore';
+        // left = hidden timestamps (iMessage), right = reply (Instagram)
+        drag.mode = dx < 0 ? 'reveal'
+          : (drag.row?.dataset.id && !e.target.closest('button') ? 'reply' : 'ignore');
         clearHold();
-        if (drag.mode === 'reveal') {
+        if (drag.mode === 'reveal' || drag.mode === 'reply') {
           try { el.setPointerCapture(e.pointerId); } catch {}
           el.classList.add('ts-dragging');
+          if (drag.mode === 'reply') drag.row.classList.add('swipe-replying');
         }
       } else if (Math.abs(dy) > 9) { drag.mode = 'scroll'; clearHold(); }
     }
@@ -257,13 +351,40 @@ function animateReveal(target) {
       setReveal(Math.max(0, -dx));
       if (-dx > 8) suppressClickUntil = Date.now() + 400;
     }
+    if (drag.mode === 'reply') {
+      e.preventDefault();
+      drag.dx = Math.max(0, Math.min(84, dx * 0.72)); // rubber-band feel
+      const inner = drag.row.querySelector('.row-inner');
+      inner.style.transform = `translateX(${drag.dx}px)`;
+      const icon = drag.row.querySelector('.reply-icon');
+      const k = Math.min(1, drag.dx / 56);
+      icon.style.opacity = String(k);
+      icon.style.transform = `scale(${0.6 + 0.4 * k})`;
+      const armed = drag.dx >= 56;
+      if (armed && !drag.replyArmed && navigator.vibrate) navigator.vibrate(8);
+      drag.replyArmed = armed;
+      suppressClickUntil = Date.now() + 400;
+    }
   });
   const endDrag = e => {
     if (!drag || (e.pointerId !== undefined && e.pointerId !== drag.id)) return;
     clearHold();
     el.classList.remove('ts-dragging');
+    const finished = drag;
     drag = null; hoverReveal = false;
     animateReveal(0); // spring back, iMessage-style
+    if (finished.mode === 'reply' && finished.row) {
+      const row = finished.row;
+      row.classList.remove('swipe-replying');
+      row.classList.add('swipe-spring');
+      const inner = row.querySelector('.row-inner');
+      requestAnimationFrame(() => { inner.style.transform = ''; });
+      const icon = row.querySelector('.reply-icon');
+      icon.style.opacity = '0'; icon.style.transform = 'scale(.6)';
+      setTimeout(() => row.classList.remove('swipe-spring'), 360);
+      if (finished.replyArmed)
+        startReply(msgStore.get(Number(row.dataset.id))); // opens keyboard
+    }
   };
   el.addEventListener('pointerup', endDrag);
   el.addEventListener('pointercancel', endDrag);
@@ -274,8 +395,16 @@ function animateReveal(target) {
     if (drag?.held || Date.now() < suppressClickUntil) e.preventDefault();
   });
   // Tap/click a message: toggle its full date + time under the bubble.
+  el.addEventListener('dblclick', e => {
+    const row = e.target.closest('.row');
+    if (!row || e.target.closest('a, video, iframe, button, .quote')) return;
+    row.classList.remove('show-full');
+    startReply(msgStore.get(Number(row.dataset.id)));
+  });
   el.addEventListener('click', e => {
     if (Date.now() < suppressClickUntil) return;
+    const quote = e.target.closest('.quote');
+    if (quote) { jumpToOriginal(quote.dataset.replyTo); return; }
     if (e.target.closest('a, video, iframe, button')) return;
     const row = e.target.closest('.row');
     if (!row) return;
@@ -294,12 +423,15 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
     else if (m.type === 'message') {
-      if (m.from === active) { addBubble(m, false); scrollDown(); markSeen(active, m.id); }
+      if (m.from === active) { const wasNear = nearBottom(); addBubble(m, false);
+        if (wasNear) scrollDown(); markSeen(active, m.id); }
       else { unread[m.from] = (unread[m.from] || 0) + 1; renderTabs(); }
       notify(m);
     } else if (m.type === 'ack') {
       const row = document.querySelector(`[data-client-id="${CSS.escape(String(m.clientId))}"]`);
+      msgStore.set(m.id, { ...m, sender: me });
       if (row) { row.dataset.id = m.id; row.dataset.ts = m.created_at;
+        if (!m.reply_to) { const q = row.querySelector('.quote'); if (q) q.remove(); }
         row.title = fmtFull(m.created_at);
         row.querySelector('.ts').textContent = fmtTime(m.created_at);
         row.querySelector('.full-ts').textContent = fmtFull(m.created_at);
@@ -323,8 +455,13 @@ function wsSendWhenReady(payload) {
 }
 function sendText(text, kind) {
   const clientId = Math.random().toString(36).slice(2) + Date.now();
-  addBubble({ text, kind: kind || 'text', clientId, created_at: Date.now() }, true); scrollDown();
-  wsSendWhenReady(JSON.stringify({ type: 'send', to: active, clientId, text, kind: kind || 'text' }));
+  const reply = replyTarget, wasAtBottom = nearBottom();
+  addBubble({ text, kind: kind || 'text', clientId, created_at: Date.now(),
+    reply_to: reply?.id || null, reply_quote: reply }, true);
+  scrollAfterSend(!!reply, wasAtBottom); // reply: stay where you were
+  cancelReply();
+  wsSendWhenReady(JSON.stringify({ type: 'send', to: active, clientId, text,
+    kind: kind || 'text', replyTo: reply?.id || null }));
 }
 $('#composer').addEventListener('submit', e => {
   e.preventDefault();
@@ -351,11 +488,15 @@ function uploadFile(file) {
   if (file.size > max) { alert(isVideo ? 'Video max 100MB' : 'Photo/GIF max 15MB'); return; }
   const clientId = Math.random().toString(36).slice(2) + Date.now();
   const localUrl = URL.createObjectURL(file);
+  const reply = replyTarget, wasAtBottom = nearBottom();
   const row = addBubble({ kind: isVideo ? 'video' : isGif ? 'gif' : 'image', text: '', clientId,
-    created_at: Date.now(), localUrl, uploading: true }, true);
-  scrollDown();
+    created_at: Date.now(), localUrl, uploading: true,
+    reply_to: reply?.id || null, reply_quote: reply }, true);
+  scrollAfterSend(!!reply, wasAtBottom);
+  cancelReply();
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', `/api/upload?to=${active}&clientId=${clientId}`);
+  xhr.open('POST', `/api/upload?to=${active}&clientId=${clientId}` +
+    (reply ? `&replyTo=${reply.id}` : ''));
   xhr.setRequestHeader('Content-Type', file.type);
   xhr.setRequestHeader('X-Filename', file.name || 'media');
   xhr.upload.onprogress = e => {

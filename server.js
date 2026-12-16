@@ -76,10 +76,37 @@ CREATE TABLE IF NOT EXISTS messages(
   created_at INTEGER NOT NULL, seen_at INTEGER);
 CREATE INDEX IF NOT EXISTS idx_pair ON messages(sender, recipient, id);`);
 const cols = db.prepare('PRAGMA table_info(messages)').all().map(r => r.name);
-for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER']])
+for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER'], ['reply_to', 'INTEGER']])
   if (!cols.includes(c)) db.exec(`ALTER TABLE messages ADD COLUMN ${c} ${def}`);
-const insertMsg = db.prepare('INSERT INTO messages(sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
-const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 200`);
+const insertMsg = db.prepare('INSERT INTO messages(sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) ORDER BY id DESC LIMIT 200`);
+const msgByIdStmt = db.prepare('SELECT id,sender,recipient,text,kind,media_id,mime,filename FROM messages WHERE id=?');
+// Instagram-style reply quote: small dimmed snippet of the original.
+// Only ever built from a message in the SAME conversation, so a quote
+// can never leak text/media from the other tab.
+function quoteOf(row) {
+  if (!row) return null;
+  let snippet = String(row.text || '').trim();
+  if (row.kind === 'image') snippet = snippet || 'Photo';
+  else if (row.kind === 'video') snippet = snippet || 'Video';
+  else if (row.kind === 'gif') snippet = 'GIF';
+  else if (/^https?:\/\/\S+$/.test(snippet)) {
+    try { snippet = new URL(snippet).hostname.replace(/^www\./, ''); } catch {}
+  }
+  return { id: row.id, sender: row.sender, kind: row.kind || 'text',
+    text: snippet.slice(0, 140), media_id: row.media_id || null,
+    mime: row.mime || null, filename: row.filename || null };
+}
+function validReplyQuote(sender, to, replyTo) {
+  const id = Number(replyTo || 0);
+  if (!id) return null;
+  const row = msgByIdStmt.get(id);
+  if (!row) return null;
+  const sameConversation =
+    (row.sender === sender && row.recipient === to) ||
+    (row.sender === to && row.recipient === sender);
+  return sameConversation ? quoteOf(row) : null;
+}
 const markSeenStmt = db.prepare('UPDATE messages SET seen_at=? WHERE sender=? AND recipient=? AND id<=? AND seen_at IS NULL');
 const mediaStmt = db.prepare('SELECT * FROM messages WHERE media_id=? LIMIT 1');
 
@@ -103,13 +130,16 @@ function broadcastPresence() {
     sendTo(user, { type: 'presence', online });
   }
 }
-function deliverMessage(sender, to, clientId, text, kind, media) {
+function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
   const now = Date.now();
+  const quote = validReplyQuote(sender, to, replyTo);
   const info = insertMsg.run(sender, to, String(clientId || ''), text, kind,
-    media?.id || null, media?.mime || null, media?.filename || null, media?.size || null, now);
+    media?.id || null, media?.mime || null, media?.filename || null, media?.size || null, now,
+    quote ? quote.id : null);
   const out = { type: 'message', id: Number(info.lastInsertRowid), from: sender, sender, to, recipient: to,
     clientId, client_id: clientId, text, kind, media_id: media?.id || null, mime: media?.mime || null,
-    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null };
+    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null,
+    reply_to: quote ? quote.id : null, reply_quote: quote };
   sendTo(to, out);
   sendTo(sender, { ...out, type: 'ack' });
   return out;
@@ -122,7 +152,7 @@ function handleWsMessage(user, msg) {
   if (msg.type === 'send') {
     const to = String(msg.to || ''), text = String(msg.text || '').slice(0, 4000).trim();
     if (!USERS[user].peers.includes(to) || !text) return;
-    deliverMessage(user, to, msg.clientId, text, (msg.kind === 'gif' && isGifUrl(text)) ? 'gif' : 'text', null);
+    deliverMessage(user, to, msg.clientId, text, (msg.kind === 'gif' && isGifUrl(text)) ? 'gif' : 'text', null, msg.replyTo ?? msg.reply_to);
   } else if (msg.type === 'typing') {
     const to = String(msg.to || '');
     if (USERS[user].peers.includes(to)) sendTo(to, { type: 'typing', from: user, typing: !!msg.typing });
@@ -208,7 +238,7 @@ function handleUpload(req, res, url) {
     if (aborted) return;
     if (!size) { fs.rm(filePath, { force: true }, () => {}); return json(res, 400, { error: 'Empty file' }); }
     const caption = String(url.searchParams.get('caption') || '').slice(0, 1000);
-    const msg = deliverMessage(user, to, url.searchParams.get('clientId') || '', caption, spec.kind, { id: mediaId, mime, filename, size });
+    const msg = deliverMessage(user, to, url.searchParams.get('clientId') || '', caption, spec.kind, { id: mediaId, mime, filename, size }, url.searchParams.get('replyTo'));
     json(res, 200, { ok: true, message: msg });
   });
   out.on('error', () => { if (!aborted) json(res, 500, { error: 'Upload failed' }); });
@@ -360,7 +390,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/history') {
       const u = parseSession(req), peer = url.searchParams.get('peer') || '';
       if (!u || !USERS[u].peers.includes(peer)) return json(res, 401, { error: 'unauthorized' });
-      return json(res, 200, { messages: historyStmt.all(u, peer, peer, u).reverse() });
+      const messages = historyStmt.all(u, peer, peer, u).reverse();
+      for (const m of messages)
+        m.reply_quote = m.reply_to ? validReplyQuote(u, peer, m.reply_to) : null;
+      return json(res, 200, { messages });
     }
     if (url.pathname === '/api/upload' && req.method === 'POST') return handleUpload(req, res, url);
     if (url.pathname.startsWith('/api/media/')) return handleMedia(req, res, url.pathname.slice(11));

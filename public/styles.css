@@ -100,3 +100,29 @@ header{display:flex;align-items:center;gap:6px;padding:calc(10px + env(safe-area
   :root{--bg:#000;--fg:#fff;--line:#2c2c2e;--panel:#1c1c1e;--them:#26252a;--accent:#0a84ff}
   #input{border-color:#3a3a3c}
 }
+
+/* Instagram-style replies: dim transparent quoted block above the reply,
+   connected in the same message line; swipe right to reply. */
+.quote{display:flex;align-items:center;gap:8px;max-width:100%;margin:0 4px -6px;padding:7px 11px;border-radius:16px;background:color-mix(in srgb,var(--them) 55%,transparent);color:var(--muted);font-size:13.5px;line-height:1.3;opacity:.72;cursor:pointer;position:relative;z-index:0}
+.row.me .quote{align-self:flex-end;background:color-mix(in srgb,var(--accent) 16%,transparent)}
+.quote .q-sender{font-weight:700;font-size:12px;white-space:nowrap}
+.quote .q-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:300px}
+.quote img,.quote video{width:34px;height:34px;object-fit:cover;border-radius:9px;flex:none}
+.quote .q-icon{font-size:17px;flex:none}
+.row .bubble,.row .media-wrap,.row .link-card,.row .yt-wrap{position:relative;z-index:1}
+.row.reply-flash .bubble,.row.reply-flash .media-wrap{animation:replyFlash 1.2s ease}
+@keyframes replyFlash{0%,35%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 65%,transparent)}100%{box-shadow:0 0 0 0 transparent}}
+.reply-icon{position:absolute;left:2px;top:50%;width:32px;height:32px;margin-top:-16px;border-radius:50%;background:var(--panel);color:var(--muted);display:grid;place-items:center;font-size:16px;opacity:0;transform:scale(.6);pointer-events:none}
+.reply-btn{position:absolute;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:50%;border:0;background:var(--panel);color:var(--muted);font-size:15px;cursor:pointer;opacity:0;transition:opacity .15s;z-index:2}
+.row.me .reply-btn{left:2px}.row.them .reply-btn{right:70px}
+@media(hover:hover){.row:hover .reply-btn{opacity:1}}
+.row.swipe-replying .row-inner{transition:none}
+.row.swipe-spring .row-inner{transition:transform .32s cubic-bezier(.2,1.4,.3,1)}
+#replyBar{display:flex;align-items:center;gap:10px;margin:0 12px;padding:8px 12px;border-radius:16px 16px 0 0;background:color-mix(in srgb,var(--panel) 72%,transparent);backdrop-filter:blur(10px);color:var(--muted);font-size:13.5px}
+#replyBar[hidden]{display:none}
+#replyBarThumb img,#replyBarThumb video{width:36px;height:36px;object-fit:cover;border-radius:9px;display:block}
+#replyBarThumb .q-icon{font-size:19px}
+.rb-body{flex:1;min-width:0}
+#replyBarSender{font-weight:700;font-size:12.5px;color:var(--fg)}
+#replyBarText{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#replyCancel{border:0;background:none;color:var(--muted);font-size:16px;cursor:pointer;padding:6px}

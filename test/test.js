@@ -165,6 +165,43 @@ function wsClient(cookie) {
     check('GIF file upload ok (kind gif)', gifUp.status === 200 && (await gifUp.json()).message.kind === 'gif');
 
 
+    // --- Instagram-style replies ---
+    manyaWs.send({ type: 'send', to: 'raj', clientId: 'rep1', text: 'replying to hello', replyTo: delivered.id });
+    const repMsg = await rajWs.waitFor('message', 3000, m => m.clientId === 'rep1');
+    check('reply delivered with reply_to', repMsg.reply_to === delivered.id);
+    check('reply quote snippet + original sender', repMsg.reply_quote?.text === 'hello manya' && repMsg.reply_quote?.sender === 'raj');
+    const repAck = await manyaWs.waitFor('ack', 3000, m => m.clientId === 'rep1');
+    check('reply ack carries reply_to + quote', repAck.reply_to === delivered.id && !!repAck.reply_quote);
+    // reply to a photo: quote carries kind + media thumbnail reference
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'rep2', text: 'nice pic', replyTo: mediaMsg.id });
+    const repPhoto = await manyaWs.waitFor('message', 3000, m => m.clientId === 'rep2');
+    check('reply to photo quote kind/media', repPhoto.reply_quote?.kind === 'image' &&
+      repPhoto.reply_quote?.media_id === mediaMsg.media_id && repPhoto.reply_quote?.text === 'Photo');
+    // isolation: quoting a message from the OTHER conversation is stripped, no leak
+    prakharWs.send({ type: 'send', to: 'raj', clientId: 'repEvil', text: 'sneaky quote', replyTo: delivered.id });
+    const evil = await rajWs.waitFor('message', 3000, m => m.clientId === 'repEvil');
+    check('cross-conversation quote stripped (prakhar)', evil.reply_to === null && evil.reply_quote === null);
+    rajWs.send({ type: 'send', to: 'prakhar', clientId: 'repEvil2', text: 'wrong tab quote', replyTo: delivered.id });
+    const evil2 = await prakharWs.waitFor('message', 3000, m => m.clientId === 'repEvil2');
+    check('cross-conversation quote stripped (raj->prakhar)', evil2.reply_to === null && evil2.reply_quote === null);
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'repBogus', text: 'bogus id', replyTo: 999999 });
+    const bogus = await manyaWs.waitFor('message', 3000, m => m.clientId === 'repBogus');
+    check('nonexistent reply_to stripped', bogus.reply_to === null && bogus.reply_quote === null);
+    // media upload as a reply
+    const upReply = await fetch(BASE + '/api/upload?to=manya&clientId=uprep&replyTo=' + delivered.id, { method: 'POST',
+      headers: { Cookie: raj.cookie, 'Content-Type': 'image/png', 'X-Filename': 'r.png' }, body: png });
+    const upReplyBody = await upReply.json();
+    check('photo upload reply carries quote', upReply.status === 200 &&
+      upReplyBody.message.reply_to === delivered.id && upReplyBody.message.reply_quote?.text === 'hello manya');
+    // history payload includes reply_to + quoted snippet
+    const hist2 = await (await fetch(BASE + '/api/history?peer=manya',
+      { headers: { Cookie: raj.cookie } })).json();
+    const histReply = hist2.messages.find(m => m.text === 'replying to hello');
+    check('history reply_to + quote persisted', histReply?.reply_to === delivered.id &&
+      histReply?.reply_quote?.text === 'hello manya' && histReply?.reply_quote?.sender === 'raj');
+    const histPhotoReply = hist2.messages.find(m => m.text === 'nice pic');
+    check('history photo-reply quote persisted', histPhotoReply?.reply_quote?.kind === 'image');
+
     // --- iMessage-style timestamps (static UI checks) ---
     const appJs = await (await fetch(BASE + '/app.js')).text();
     const css = await (await fetch(BASE + '/styles.css')).text();
@@ -173,6 +210,14 @@ function wsClient(cookie) {
     check('date separators present', appJs.includes('maybeDateSeparator') && css.includes('.date-sep'));
     check('hidden right timestamp column', css.includes('--reveal') && css.includes('opacity:var(--ts-opacity)'));
     check('history carries created_at for timestamps', hist.messages.every(m => !!m.created_at));
+    // --- Instagram reply UI (static checks) ---
+    const html = await (await fetch(BASE + '/')).text();
+    check('composer reply preview bar present', html.includes('id="replyBar"') && html.includes('id="replyCancel"'));
+    check('swipe-right reply gesture present', appJs.includes("'reply'") && appJs.includes('replyArmed') && appJs.includes('startReply'));
+    check('reply send does not auto-scroll (stay at level)', appJs.includes('scrollAfterSend(!!reply, wasAtBottom)'));
+    check('dim transparent quote block styled', css.includes('.quote{') && css.includes('opacity:.72'));
+    check('tap quote jumps to original', appJs.includes('jumpToOriginal') && appJs.includes('reply-flash'));
+    check('hover reply button + double-click (laptop)', appJs.includes('reply-btn') && appJs.includes('dblclick'));
 
     rajWs.ws.close(); manyaWs.ws.close(); prakharWs.ws.close();
   } finally {
