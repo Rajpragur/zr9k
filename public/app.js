@@ -422,13 +422,30 @@ function animateReveal(target) {
 })();
 
 let reconnectMs = 500;
+const sentAt = new Map(); // clientId -> performance.now() for ack latency
+const rttSamples = [];
+let pingTimer = null;
+function updateLatencyPill() {
+  const pill = $('#latencyPill'); if (!pill || !rttSamples.length) return;
+  const sorted = [...rttSamples].sort((a, b) => a - b);
+  const median = Math.round(sorted[Math.floor(sorted.length / 2)]);
+  pill.textContent = median + 'ms';
+  pill.className = 'latency-pill ' + (median < 80 ? 'good' : median < 150 ? 'ok' : 'bad');
+}
+function startPing() {
+  clearInterval(pingTimer);
+  const ping = () => { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t: performance.now() })); };
+  ping(); pingTimer = setInterval(ping, 2000);
+}
 function connect() {
   ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
-  ws.onopen = () => { reconnectMs = 500; };
-  ws.onclose = () => { setTimeout(connect, reconnectMs); reconnectMs = Math.min(reconnectMs * 2, 8000); };
+  ws.onopen = () => { reconnectMs = 500; startPing(); };
+  ws.onclose = () => { clearInterval(pingTimer); const pill = $('#latencyPill'); if (pill) { pill.textContent = '--ms'; pill.className = 'latency-pill'; } rttSamples.length = 0; setTimeout(connect, reconnectMs); reconnectMs = Math.min(reconnectMs * 2, 8000); };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
+    if (m.type === 'pong') {
+      if (typeof m.t === 'number') { rttSamples.push(Math.max(0, performance.now() - m.t)); if (rttSamples.length > 5) rttSamples.shift(); updateLatencyPill(); }
+    } else if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
     else if (m.type === 'message') {
       if (m.from === active) { const wasNear = nearBottom(); addBubble(m, false);
         if (wasNear) scrollDown(); markSeen(active, m.id); }
@@ -442,8 +459,14 @@ function connect() {
         row.title = fmtFull(m.created_at);
         row.querySelector('.ts').textContent = fmtTime(m.created_at);
         row.querySelector('.full-ts').textContent = fmtFull(m.created_at);
-        if (row.querySelector('.meta').textContent !== 'Seen')
-          row.querySelector('.meta').textContent = 'Delivered';
+        const metaEl = row.querySelector('.meta');
+        if (metaEl.textContent !== 'Seen') {
+          const t0 = sentAt.get(String(m.clientId));
+          const ackMs = t0 ? Math.round(performance.now() - t0) : null;
+          metaEl.textContent = ackMs !== null ? `Delivered · ${ackMs}ms` : 'Delivered';
+          if (ackMs !== null) setTimeout(() => { if (metaEl.textContent.startsWith('Delivered ·')) metaEl.textContent = 'Delivered'; }, 4000);
+        }
+        sentAt.delete(String(m.clientId));
         const bar = row.querySelector('.upload-bar'); if (bar) bar.remove(); }
     } else if (m.type === 'seen') {
       document.querySelectorAll('.row.me').forEach(row => {
@@ -467,6 +490,7 @@ function sendText(text, kind) {
     reply_to: reply?.id || null, reply_quote: reply }, true);
   scrollAfterSend(!!reply, wasAtBottom); // reply: stay where you were
   cancelReply();
+  sentAt.set(clientId, performance.now());
   wsSendWhenReady(JSON.stringify({ type: 'send', to: active, clientId, text,
     kind: kind || 'text', replyTo: reply?.id || null }));
 }

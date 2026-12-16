@@ -7,14 +7,14 @@ this file is the exact runbook. No secrets in git, ever.
 
 ```
 Phone/laptop browser
-  |-- https://qx7m.chat        -> Vercel (static public/ only: HTML/CSS/JS)
-  |-- https://api.qx7m.chat    -> AWS Mumbai (Caddy HTTPS -> Node server.js)
+  |-- https://zr9k.in        -> Vercel (static public/ only: HTML/CSS/JS)
+  |-- https://api.zr9k.in    -> AWS Mumbai (Caddy HTTPS -> Node server.js)
   |     /api/*  login, history, upload, media, link-preview, GIF
   |     /ws     WebSocket (messages, typing, seen, call signaling)
   |-- WebRTC media peer-to-peer (calls), STUN built in, TURN optional
 ```
 
-Why the browser talks **directly** to `api.qx7m.chat` instead of proxying
+Why the browser talks **directly** to `api.zr9k.in` instead of proxying
 through Vercel rewrites:
 
 - Vercel rewrites do not reliably carry WebSocket upgrades — chat would break.
@@ -22,14 +22,14 @@ through Vercel rewrites:
   request-body limits; direct to AWS they just work.
 - One less hop = lower latency. Vercel only serves the tiny static shell;
   every live byte goes browser <-> Mumbai.
-- Auth still works cleanly: session cookie is scoped `Domain=.qx7m.chat`,
-  so it is sent to both `qx7m.chat` and `api.qx7m.chat` (same-site
+- Auth still works cleanly: session cookie is scoped `Domain=.zr9k.in`,
+  so it is sent to both `zr9k.in` and `api.zr9k.in` (same-site
   subdomains, `SameSite=Lax` is enough). Backend CORS additionally allows
-  exactly `FRONTEND_ORIGIN=https://qx7m.chat` with credentials, and the
+  exactly `FRONTEND_ORIGIN=https://zr9k.in` with credentials, and the
   WebSocket upgrade checks `Origin` against the same list.
 
-Frontend runtime config lives in `public/config.js`: on `qx7m.chat` it
-auto-points at `https://api.qx7m.chat` / `wss://api.qx7m.chat`; locally and
+Frontend runtime config lives in `public/config.js`: on `zr9k.in` it
+auto-points at `https://api.zr9k.in` / `wss://api.zr9k.in`; locally and
 in all-on-AWS mode it stays same-origin. No build step, no Vercel env vars
 needed for production.
 
@@ -37,10 +37,10 @@ Optional fallback (not recommended): Vercel rewrites proxying only `/api/*`
 to the backend would make fetch same-origin, but uploads/WS would still
 need the direct path, so it buys nothing and adds a hop. Skip it.
 
-## Domain: qx7m.chat (suggested, not purchased)
+## Domain: zr9k.in (suggested, not purchased)
 
 Short, unguessable, 4 characters. Alternatives from earlier list:
-`zr9k.app`, `vx4p.chat`, `k7qm.io`, `jx2r.chat`. Real privacy is the
+`zr9k.in`, `vx4p.chat`, `k7qm.io`, `jx2r.chat`. Real privacy is the
 password login; the obscure name is just a bonus layer.
 
 DNS records once the domain exists (at the registrar / Vercel DNS):
@@ -72,8 +72,8 @@ cp .env.example .env
 #     node scripts/hash-password.js raj 'password-raj-chooses'   (etc.)
 #   GIPHY_API_KEY    (free, developers.giphy.com -> Create App -> API)
 #   COOKIE_SECURE=1
-#   FRONTEND_ORIGIN=https://qx7m.chat
-#   COOKIE_DOMAIN=.qx7m.chat
+#   FRONTEND_ORIGIN=https://zr9k.in
+#   COOKIE_DOMAIN=.zr9k.in
 #   COOKIE_SAMESITE=Lax
 node server.js   # keep alive with systemd or pm2 (below)
 ```
@@ -81,7 +81,7 @@ node server.js   # keep alive with systemd or pm2 (below)
 4. Caddyfile (automatic HTTPS for the API subdomain, WebSocket passes through):
 
 ```
-api.qx7m.chat {
+api.zr9k.in {
     reverse_proxy localhost:8080
     request_body { max_size 110MB }
 }
@@ -89,7 +89,7 @@ api.qx7m.chat {
 
 5. Keep it running with systemd (`Restart=always`, `WorkingDirectory` = repo,
    `ExecStart=/usr/bin/node server.js`) or `pm2 start server.js`.
-6. Verify: `curl https://api.qx7m.chat/healthz` -> `{"ok":true}`.
+6. Verify: `curl https://api.zr9k.in/healthz` -> `{"ok":true}`.
 7. Back up `data/` (SQLite DB + `uploads/`) regularly — that is all history/media.
 
 ## Step 2 — Vercel frontend
@@ -100,10 +100,10 @@ Raj logs in himself (no credentials shared with Muse).
 2. Vercel dashboard -> **Add New Project** -> import the repo.
    `vercel.json` already sets `outputDirectory: public`, no framework,
    no build command, security/cache headers. No env vars needed.
-3. Deploy, then **Settings -> Domains** -> add `qx7m.chat` (+ `www`),
+3. Deploy, then **Settings -> Domains** -> add `zr9k.in` (+ `www`),
    create the DNS records Vercel shows (table above).
-4. Wait for HTTPS cert, open `https://qx7m.chat`, log in as Raj.
-   It auto-talks to `api.qx7m.chat` (see `public/config.js`).
+4. Wait for HTTPS cert, open `https://zr9k.in`, log in as Raj.
+   It auto-talks to `api.zr9k.in` (see `public/config.js`).
 
 CLI alternative on Raj's laptop: `npm i -g vercel && vercel --prod`
 (first run asks Raj to log in).
@@ -119,12 +119,12 @@ CLI alternative on Raj's laptop: `npm i -g vercel && vercel --prod`
 ## Vercel preview URLs (*.vercel.app) — only if testing a preview
 
 A preview origin is cross-site, so additionally:
-- `public/config.js`: set `apiBase: 'https://api.qx7m.chat'`,
-  `wsBase: 'wss://api.qx7m.chat'` for that preview deploy.
+- `public/config.js`: set `apiBase: 'https://api.zr9k.in'`,
+  `wsBase: 'wss://api.zr9k.in'` for that preview deploy.
 - Backend `.env`: add the preview origin to `FRONTEND_ORIGIN`
   (comma-separated) and set `COOKIE_SAMESITE=None` + `COOKIE_SECURE=1`
   (Secure is forced with None). Revert after testing; production
-  `qx7m.chat` should stay `SameSite=Lax` + `COOKIE_DOMAIN=.qx7m.chat`.
+  `zr9k.in` should stay `SameSite=Lax` + `COOKIE_DOMAIN=.zr9k.in`.
 
 ## Env vars (backend .env)
 
@@ -134,8 +134,8 @@ A preview origin is cross-site, so additionally:
 | `RAJ/PRAKHAR/MANYA_PASSWORD_HASH` | `scrypt:...` from `scripts/hash-password.js` |
 | `GIPHY_API_KEY` | free key, enables GIF picker |
 | `COOKIE_SECURE` | `1` |
-| `FRONTEND_ORIGIN` | `https://qx7m.chat` |
-| `COOKIE_DOMAIN` | `.qx7m.chat` |
+| `FRONTEND_ORIGIN` | `https://zr9k.in` |
+| `COOKIE_DOMAIN` | `.zr9k.in` |
 | `COOKIE_SAMESITE` | `Lax` (None only for vercel.app preview) |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` (Caddy fronts it) |
 | `DB_PATH` / `UPLOAD_DIR` | default `./data/chat.db`, `./data/uploads` |
@@ -144,7 +144,7 @@ A preview origin is cross-site, so additionally:
 ## What Raj must do (nothing else can be done for him)
 
 1. Approve AWS instance launch in Mumbai (spend/credits decision).
-2. Buy `qx7m.chat` (or pick another short name) if he wants the custom domain;
+2. Buy `zr9k.in` (or pick another short name) if he wants the custom domain;
    without it, Vercel URL + AWS IP still work but cookie/WS config changes.
 3. Set the three passwords + `SESSION_SECRET` + `GIPHY_API_KEY` in backend
    `.env` himself — never paste them in chat.

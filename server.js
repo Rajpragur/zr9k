@@ -190,7 +190,7 @@ function handleWsMessage(user, msg) {
     if (JSON.stringify(msg).length > 65536) return;
     sendTo(to, { type: 'call', from: user, kind: msg.kind, video: !!msg.video,
       sdp: msg.sdp || null, candidate: msg.candidate || null, callId: String(msg.callId || '').slice(0, 64) });
-  } else if (msg.type === 'ping') sendTo(user, { type: 'pong', t: msg.t });
+  } else if (msg.type === 'ping') sendTo(user, { type: 'pong', t: msg.t, serverTime: Date.now() });
 }
 function attachWs(socket, user, head) {
   if (!clients.has(user)) clients.set(user, new Set());

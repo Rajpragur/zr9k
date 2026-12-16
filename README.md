@@ -49,10 +49,10 @@ Media itself is peer-to-peer encrypted by WebRTC (DTLS-SRTP); TURN only relays e
 ## Deploy: Vercel frontend + AWS backend (chosen split)
 
 Full runbook: **[DEPLOY.md](DEPLOY.md)**. Summary: Vercel serves only the
-static `public/` shell at `qx7m.chat` (`vercel.json`, no build step);
-browser talks directly to `api.qx7m.chat` on AWS Mumbai for API, WebSocket
+static `public/` shell at `zr9k.in` (`vercel.json`, no build step);
+browser talks directly to `api.zr9k.in` on AWS Mumbai for API, WebSocket
 and uploads (Vercel rewrites can't carry WebSocket upgrades or 100MB video
-uploads, and direct = lower latency). Session cookie `Domain=.qx7m.chat`
+uploads, and direct = lower latency). Session cookie `Domain=.zr9k.in`
 covers both subdomains; backend CORS + WS Origin check allow exactly
 `FRONTEND_ORIGIN`. Frontend auto-config in `public/config.js`.
 
@@ -88,8 +88,8 @@ Other hosts work too (Fly.io Mumbai `bom`, Railway/Render with a volume) — any
 | `DB_PATH` / `UPLOAD_DIR` | SQLite file / uploads folder (default `./data/chat.db`, `./data/uploads`) |
 | `SESSION_SECRET` | Long random string, required |
 | `COOKIE_SECURE` | `1` behind HTTPS in production |
-| `FRONTEND_ORIGIN` | Split deploy: exact frontend origin(s) for CORS + WS Origin check, e.g. `https://qx7m.chat` |
-| `COOKIE_DOMAIN` | Split deploy: `.qx7m.chat` so cookie covers frontend + api subdomains |
+| `FRONTEND_ORIGIN` | Split deploy: exact frontend origin(s) for CORS + WS Origin check, e.g. `https://zr9k.in` |
+| `COOKIE_DOMAIN` | Split deploy: `.zr9k.in` so cookie covers frontend + api subdomains |
 | `COOKIE_SAMESITE` | `Lax` default; `None` only for cross-site `*.vercel.app` preview (forces Secure) |
 | `RAJ_PASSWORD_HASH` etc. | `scrypt:salt:hash` from `scripts/hash-password.js` |
 | `GIPHY_API_KEY` | Optional, enables GIF search/trending |
