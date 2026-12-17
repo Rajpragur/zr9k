@@ -326,28 +326,18 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 .kb-open #composer{padding-top:6px}
 .kb-open #typing{min-height:0;padding-top:0;padding-bottom:0}
 @media(display-mode:standalone){
-  /* v23: iOS standalone (black-translucent + viewport-fit=cover) lays out
-     from y=0 under the status bar, but the viewport/100% height is the
-     screen MINUS the status bar -- height:100% alone (v20) left a
-     status-bar-sized black gap below the composer (screenshot 11:35).
-     v22 added the top inset to #app only, but body is position:fixed,
-     height:100%, overflow:hidden, so it CLIPPED the taller app at
-     screen-minus-status-bar: only a sliver of composer showed, black
-     gap below it (screenshot 13:11). Fix: extend BODY by the top inset
-     (its % resolves against the viewport) and keep #app at 100% of the
-     extended body -- adding the inset to #app too would double-count.
-     Fixed overlays resolve % against the viewport, not body, so they
-     keep the calc. Header/composer safe-area padding stays once each.
-     Gated to iOS via -webkit-touch-callout (Android standalone viewport
-     is already full height). Browser tab keeps 100dvh, untouched.
-     kb-open still wins via --app-height (visual viewport, unchanged). */
-  #login,#app{height:100%}
-  #callOverlay,#lightbox{height:100%}
-  @supports(-webkit-touch-callout:none){
-    body{height:calc(100% + env(safe-area-inset-top))}
-    #callOverlay,#lightbox,#pwOverlay,#msgMenuBackdrop{height:calc(100% + env(safe-area-inset-top))}
-  }
-  .kb-open #login,.kb-open #app{height:var(--app-height,100%)}
+  /* v24: v22/v23 added safe-area-inset-top to the app/body HEIGHT and
+     raj's iPhone screenshots (13:11, 13:17) showed the composer and
+     sidebar footer cut off with black below -- the app was ~59px too
+     tall. The standalone viewport already spans the full screen
+     (black-translucent + viewport-fit=cover lays out from y=0), so
+     height is exactly 100%/100dvh with NO top inset added anywhere.
+     Safe-area appears only as padding, once each: header/side-head
+     padding-top, composer padding-bottom (home indicator).
+     kb-open still wins via --app-height (visual viewport). */
+  body,#login,#app{height:100%;height:100dvh}
+  #callOverlay,#lightbox,#pwOverlay,#msgMenuBackdrop{height:100%;height:100dvh}
+  .kb-open #login,.kb-open #app{height:var(--app-height,100dvh)}
   #composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
   .kb-open #composer{padding-bottom:6px}
 }
