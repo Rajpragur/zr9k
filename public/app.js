@@ -206,7 +206,7 @@ function renderMessages(peer, messages) {
   if (!messages.length && !outboxLoad().some(x => x.to === peer)) {
     const empty = document.createElement('div'); empty.className = 'empty-state';
     empty.innerHTML = '<div class="empty-avatar"></div><div class="empty-name"></div>' +
-      '<div class="empty-hint">No messages yet. Say hi 👋</div>';
+      '<div class="empty-hint">No messages yet. Say hi.</div>';
     empty.querySelector('.empty-avatar').textContent = NAMES[peer][0];
     empty.querySelector('.empty-name').textContent = NAMES[peer];
     box.appendChild(empty);
@@ -356,7 +356,7 @@ function quoteThumb(q) {
     return v;
   }
   if (/https?:\/\//.test(String(q.text || ''))) {
-    const i = document.createElement('span'); i.className = 'q-icon'; i.textContent = '🔗'; return i;
+    const i = document.createElement('span'); i.className = 'q-icon'; i.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 14a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 10a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'; return i;
   }
   return null;
 }
@@ -418,7 +418,7 @@ function refreshOutgoingStatus() {
     else meta.textContent = 'Delivered';
   }
 }
-const REPLY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
+const REPLY_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
 function addBubble(m, mine) {
   maybeDateSeparator(m.created_at);
   const row = document.createElement('div');

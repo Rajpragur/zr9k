@@ -1,1 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="22" fill="#007aff"/><path d="M22 28h56a8 8 0 0 1 8 8v28a8 8 0 0 1-8 8H42l-16 12V36a8 8 0 0 1 8-8z" fill="#fff" transform="translate(-4 -4)"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">zr9k</title>
+  <desc id="desc">A volt-green geometric Z with a chat tail on a near-black tile. The three strokes of the Z stand for the three people in the chat; the slanted cuts and bolt-like tail stand for speed.</desc>
+  <rect width="512" height="512" rx="112" fill="#0b0e13"/>
+  <path fill="#bef23c" d="M172 92h232l-24 72-136 140h160l-24 72H222l-122 68 24-68 24-72 136-140H148z"/>
+</svg>
