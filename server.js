@@ -174,6 +174,35 @@ const deviceKeysStmt = db.prepare('SELECT device_id,alg,public_jwk,fingerprint,u
 const pinnedStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND pinned_at IS NOT NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY pinned_at ASC`);
 const msgByIdStmt = db.prepare('SELECT id,sender,recipient,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by,deleted_at FROM messages WHERE id=?');
 const pinStmt = db.prepare('UPDATE messages SET pinned_at=?, pinned_by=? WHERE id=? AND deleted_at IS NULL');
+// Reactions: one per user per message (WhatsApp-style). Same emoji again
+// toggles off, a different emoji replaces. Only the two participants of a
+// conversation can react; third user is dropped like pin/delete.
+db.exec(`CREATE TABLE IF NOT EXISTS reactions(
+  message_id INTEGER NOT NULL, user TEXT NOT NULL, emoji TEXT NOT NULL,
+  created_at INTEGER NOT NULL, PRIMARY KEY(message_id, user))`);
+const REACTION_EMOJIS = ['\u2764\uFE0F','\u{1F602}','\u{1F62E}','\u{1F622}','\u{1F64F}','\u{1F44D}'];
+const reactionGetStmt = db.prepare('SELECT emoji FROM reactions WHERE message_id=? AND user=?');
+const reactionSetStmt = db.prepare(`INSERT INTO reactions(message_id,user,emoji,created_at) VALUES(?,?,?,?)
+  ON CONFLICT(message_id,user) DO UPDATE SET emoji=excluded.emoji, created_at=excluded.created_at`);
+const reactionDelStmt = db.prepare('DELETE FROM reactions WHERE message_id=? AND user=?');
+const reactionsForStmt = db.prepare('SELECT message_id,user,emoji FROM reactions WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY created_at ASC');
+function reactionsFor(ids) {
+  const map = new Map(ids.map(id => [id, []]));
+  if (!ids.length) return map;
+  try {
+    for (const row of reactionsForStmt.all(JSON.stringify(ids)))
+      if (map.has(row.message_id)) map.get(row.message_id).push({ user: row.user, emoji: row.emoji });
+  } catch { // json_each unavailable fallback: per-id (page <=200, still fine)
+    const one = db.prepare('SELECT user,emoji FROM reactions WHERE message_id=? ORDER BY created_at ASC');
+    for (const id of ids) map.set(id, one.all(id));
+  }
+  return map;
+}
+function attachReactions(messages) {
+  const map = reactionsFor(messages.map(m => m.id).filter(Boolean));
+  for (const m of messages) m.reactions = map.get(m.id) || [];
+  return messages;
+}
 const deleteStmt = db.prepare("UPDATE messages SET deleted_at=?, text='', pinned_at=NULL, pinned_by=NULL WHERE id=? AND sender=? AND deleted_at IS NULL");
 // Instagram-style reply quote: small dimmed snippet of the original.
 // Only ever built from a message in the SAME conversation, so a quote
@@ -334,7 +363,7 @@ function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
   clientId = cid;
   const out = { type: 'message', id: Number(info.lastInsertRowid), from: sender, sender, to, recipient: to,
     clientId, client_id: clientId, text, kind, media_id: media?.id || null, mime: media?.mime || null,
-    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null, pinned_at: null, pinned_by: null,
+    filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null, pinned_at: null, pinned_by: null, reactions: [],
     reply_to: quote ? quote.id : null, reply_quote: quote };
   if (typingState.has(sender + '>' + to)) setTyping(sender, to, false);
   sendTo(to, out);
@@ -395,11 +424,24 @@ function handleWsMessage(user, msg, socket) {
     const peer = row.recipient;
     if (!USERS[user].peers.includes(peer)) return;
     deleteStmt.run(Date.now(), row.id, user);
+    db.prepare('DELETE FROM reactions WHERE message_id=?').run(row.id);
     if (row.media_id) {
       const ext = MEDIA_TYPES[row.mime]?.ext;
       if (ext) fs.rm(path.join(UPLOAD_DIR, row.media_id + '.' + ext), { force: true }, () => {});
     }
     const out = { type: 'delete', id: row.id, sender: row.sender, recipient: row.recipient, by: user };
+    sendTo(user, out); sendTo(peer, out);
+  } else if (msg.type === 'react') {
+    const row = msgByIdStmt.get(Number(msg.id || 0));
+    const emoji = String(msg.emoji || '');
+    if (!row || row.deleted_at || !REACTION_EMOJIS.includes(emoji)) return;
+    const peer = row.sender === user ? row.recipient : row.recipient === user ? row.sender : null;
+    if (!peer || !USERS[user].peers.includes(peer)) return; // isolation
+    const existing = reactionGetStmt.get(row.id, user);
+    if (existing?.emoji === emoji) reactionDelStmt.run(row.id, user); // toggle off
+    else reactionSetStmt.run(row.id, user, emoji, Date.now());
+    const out = { type: 'reaction', id: row.id, sender: row.sender, recipient: row.recipient,
+      by: user, reactions: reactionsFor([row.id]).get(row.id) || [] };
     sendTo(user, out); sendTo(peer, out);
   } else if (msg.type === 'typing') {
     const to = String(msg.to || '');
@@ -610,7 +652,7 @@ async function resolvePublic(u) {
   return addrs;
 }
 async function assertPublicUrl(u) { await resolvePublic(u); }
-function fetchCapped(u, redirects = 0) {
+function fetchCapped(u, redirects = 0, ua = 'RajChatLinkPreview/1.0') {
   // DNS-rebinding safe: resolve+validate, then connect to the pinned IP.
   // Host header + TLS SNI/cert verification still use original hostname.
   return new Promise(async (resolve, reject) => {
@@ -623,7 +665,7 @@ function fetchCapped(u, redirects = 0) {
       protocol: u.protocol, hostname: pinned.address, family: pinned.family,
       port: u.port || (isHttps ? 443 : 80),
       path: u.pathname + u.search, method: 'GET', timeout: 5000,
-      headers: { 'User-Agent': 'RajChatLinkPreview/1.0', Accept: 'text/html', Host: u.host },
+      headers: { 'User-Agent': ua, Accept: 'text/html', Host: u.host },
       ...(isHttps && !net.isIP(u.hostname) ? { servername: u.hostname } : {}),
     }, resp => {
       if ([301, 302, 303, 307, 308].includes(resp.statusCode) && resp.headers.location) {
@@ -631,7 +673,7 @@ function fetchCapped(u, redirects = 0) {
         if (redirects >= 3) return reject(new Error('too many redirects'));
         let next; try { next = new URL(resp.headers.location, u); }
         catch { return reject(new Error('blocked redirect')); }
-        return resolve(fetchCapped(next, redirects + 1));
+        return resolve(fetchCapped(next, redirects + 1, ua));
       }
       if (!String(resp.headers['content-type'] || '').includes('text/html')) { resp.resume(); return reject(new Error('not html')); }
       let data = '', size = 0, done=false;
@@ -645,7 +687,21 @@ function fetchCapped(u, redirects = 0) {
   });
 }
 const previewCache = new Map();
-function decodeEntities(s) { return s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"); }
+function decodeEntities(s) {
+  return s.replace(/&#x([0-9a-f]+);/gi, (_, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch { return ''; } })
+    .replace(/&#(\d+);/g, (_, d) => { try { return String.fromCodePoint(Number(d)); } catch { return ''; } })
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+// Instagram reel/post/tv: /reel/<id>, /reels/<id>, /p/<id>, /tv/<id>,
+// optionally prefixed with /<username>/. Share links carry ?igsh= junk.
+function instagramInfo(u) {
+  if (!/(^|\.)instagram\.com$/i.test(u.hostname)) return null;
+  const m = u.pathname.match(/\/(reel|reels|p|tv)\/([\w-]+)/i);
+  if (!m) return null;
+  const kind = m[1].toLowerCase() === 'p' ? 'post' : 'reel';
+  return { kind, id: m[2], embedUrl: `https://www.instagram.com/${kind === 'post' ? 'p' : 'reel'}/${m[2]}/embed/` };
+}
 function metaContent(html, prop) {
   const re = new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']*)["']`, 'i');
   const re2 = new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]*(?:property|name)=["']${prop}["']`, 'i');
@@ -661,17 +717,50 @@ async function linkPreview(rawUrl) {
   const u = new URL(rawUrl);
   await assertPublicUrl(u);
   if (previewCache.has(u.href)) return previewCache.get(u.href);
-  const out = { url: u.href, domain: u.hostname.replace(/^www\./, ''), title: '', description: '', image: '', youtubeId: youtubeId(u) };
+  const ig = instagramInfo(u);
+  const out = { url: u.href, domain: u.hostname.replace(/^www\./, ''), title: '', description: '', image: '', youtubeId: youtubeId(u), instagram: ig ? ig.kind : null };
+  // Instagram serves full og tags to link-preview crawlers; a generic UA
+  // from a datacenter IP often gets a login wall with no og tags at all
+  // (live bug 17 Dec: reel showed no preview). Use the crawler UA Meta
+  // itself documents for previews, only for instagram.com hosts.
+  const ua = ig ? 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)' : 'RajChatLinkPreview/1.0';
   try {
-    const html = await fetchCapped(u);
+    const html = await fetchCapped(u, 0, ua);
     out.title = metaContent(html, 'og:title') || decodeEntities(((html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || '')).trim().slice(0, 200);
     out.description = metaContent(html, 'og:description') || metaContent(html, 'description');
-    const img = metaContent(html, 'og:image');
+    const img = metaContent(html, 'og:image') || metaContent(html, 'og:image:secure_url') || metaContent(html, 'twitter:image');
     if (img) { try { const iu = new URL(img, u); await assertPublicUrl(iu); out.image = iu.href; } catch {} }
   } catch (e) { if (/blocked/.test(e.message)) throw e; }
+  if (ig && (!out.image || !out.title || out.title === 'Instagram')) {
+    // Second chance: the public embed page carries the cover image even
+    // when the main page is login-walled. Same SSRF-pinned fetcher.
+    try {
+      const embed = await fetchCapped(new URL(ig.embedUrl), 0, ua);
+      const m = embed.match(/class="[^"]*EmbeddedMediaImage[^"]*"[^>]*src="([^"]+)"/i)
+        || embed.match(/src="(https:\/\/[^"]*cdninstagram\.com\/[^"]*t51\.71878[^"]*)"/i)
+        || embed.match(/src="(https:\/\/[^"]*cdninstagram\.com\/[^"]*\.jpg[^"]*)"/i);
+      if (m && !out.image) {
+        const iu = new URL(decodeEntities(m[1]));
+        await assertPublicUrl(iu); out.image = iu.href;
+      }
+      if (!out.title || out.title === 'Instagram') {
+        const cap = embed.match(/class="[^"]*Caption[^"]*"[^>]*>([\s\S]{0,400}?)<\//i);
+        if (cap) out.title = decodeEntities(cap[1].replace(/<[^>]+>/g, ' ')).trim().slice(0, 200);
+      }
+    } catch (e) { if (/blocked/.test(e.message)) throw e; }
+  }
+  if (ig) {
+    // Graceful WhatsApp-style fallback: never a bare link, even if IG
+    // blocks both fetches. Card still renders image/title/domain.
+    if (!out.title || out.title === 'Instagram') out.title = ig.kind === 'reel' ? 'Instagram reel' : 'Instagram post';
+    if (!out.description) out.description = 'Tap to view on Instagram';
+  }
   if (!out.title) out.title = out.domain;
   previewCache.set(u.href, out);
-  const t = setTimeout(() => previewCache.delete(u.href), 3600e3); if (t.unref) t.unref();
+  // Cache real previews 1h; image-less fallbacks only 5min so a transient
+  // IG block does not pin a blank card for an hour.
+  const t = setTimeout(() => previewCache.delete(u.href), out.image || out.youtubeId ? 3600e3 : 300e3);
+  if (t.unref) t.unref();
   return out;
 }
 // ---------- GIPHY ----------
@@ -815,6 +904,7 @@ const server = http.createServer(async (req, res) => {
       const pinned = before === Number.MAX_SAFE_INTEGER ? pinnedStmt.all(u, peer, peer, u) : [];
       for (const m of [...messages, ...pinned])
         m.reply_quote = m.reply_to ? validReplyQuote(u, peer, m.reply_to) : null;
+      attachReactions(messages); attachReactions(pinned);
       return json(res, 200, { messages, pinned, hasMore,
         nextBefore: messages.length ? messages[0].id : null });
     }
