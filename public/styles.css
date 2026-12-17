@@ -265,7 +265,7 @@ header{padding-top:calc(6px + env(safe-area-inset-top));padding-bottom:6px;min-h
   .bubble{border-radius:21px}
   #composer{gap:1px}
   .icon-btn{min-width:42px}
-  #gifBtn{min-width:42px}
+  #gifBtn{min-width:30px}
 }
 @media(hover:none){.reply-btn{display:none}}
 @media(prefers-reduced-motion:reduce){
@@ -338,12 +338,15 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
   .kb-open #composer{padding-bottom:6px}
 }
 
-/* GIF button: compact pill, not a big square. 32px tall vs the 44px
-   input/send, margin-bottom centres it on the composer row (align-items
-   is flex-end, so (44-32)/2 = 6px). Smaller text/padding/border. */
-#gifBtn{min-width:38px;min-height:0;height:32px;padding:2px 6px;margin-bottom:6px;
-  font-size:10.5px;font-weight:800;letter-spacing:.03em;border-width:1.2px;
-  border-radius:7px;display:grid;place-items:center;flex:none}
+/* GIF button: compact pill, not a big square. v21: 20% smaller again
+   (38x32 -> 30x26, text 10.5 -> 8.5px) vs the 44px input/send,
+   margin-bottom centres it on the composer row (align-items is flex-end,
+   so (44-26)/2 = 9px). ::after extends the tap target back to 44px tall
+   invisibly, vertical only so it never steals taps from + or the input. */
+#gifBtn{position:relative;min-width:30px;min-height:0;height:26px;padding:2px 5px;margin-bottom:9px;
+  font-size:8.5px;font-weight:800;letter-spacing:.03em;border-width:1px;
+  border-radius:6px;display:grid;place-items:center;flex:none}
+#gifBtn::after{content:'';position:absolute;inset:-9px 0}
 
 /* Composer contenteditable (v14): a div[contenteditable], not a textarea in
    a <form>, so iOS Safari/PWA does not render the form-assistant accessory

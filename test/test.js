@@ -445,9 +445,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=20 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v20'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=20') && html.includes('/app.js?v=20') && html.includes('/config.js?v=20'));
+    check('cache bust: SW version + asset ?v=21 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v21'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=21') && html.includes('/app.js?v=21') && html.includes('/config.js?v=21'));
     check('v20 gap: standalone app height 100% (dvh undershoots iOS PWA), tab keeps dvh',
       css.includes('@media(display-mode:standalone)') &&
       css.includes('#login,#app{height:100%}') &&
@@ -584,9 +584,10 @@ function wsClient(cookie) {
       headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
       body: JSON.stringify({ endpoint: fakeSub.endpoint }) });
     check('push unsubscribe: ok', unsubRes.status === 200);
-    check('GIF button compact pill, centred on 44px composer row',
-      css.includes('#gifBtn{min-width:38px;min-height:0;height:32px') &&
-      css.includes('margin-bottom:6px') && css.includes('font-size:10.5px'));
+    check('GIF button compact pill 20% smaller (30x26), centred, 44px tap target',
+      css.includes('#gifBtn{position:relative;min-width:30px;min-height:0;height:26px') &&
+      css.includes('margin-bottom:9px') && css.includes('font-size:8.5px') &&
+      css.includes('#gifBtn::after{content:\'\';position:absolute;inset:-9px 0}'));
     check('attach kb-open: blur + suppress kb-open + delayed picker (no midway sheet)',
       appJs.includes('kbSuppressed = true') && appJs.includes('document.activeElement?.blur()') &&
       appJs.includes("classList.remove('kb-open')") &&
