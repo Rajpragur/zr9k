@@ -1,39 +1,149 @@
-# Draft: tests on push; backend deploy manual until one-time AWS OIDC/SSM
-# setup in DEPLOY_AUTOMATION.md is done, then trigger deploy on push to main.
-# Frontend deploys via Vercel git integration, not this workflow.
+# Tests on push to main and on PRs. Backend deploy is MANUAL only
+# (workflow_dispatch, from main) until raj completes the one-time AWS
+# OIDC/SSM setup in DEPLOY_AUTOMATION.md; do not switch it to push-triggered
+# without raj. Frontend deploys via Vercel git integration, not this workflow.
 name: test-and-deploy
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm test
+      - run: npm test   # zero deps, no lockfile, no secrets needed
+
   deploy-backend:
     needs: test
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: backend-deploy
+      cancel-in-progress: false
     permissions:
-      id-token: write
-      contents: read
+      id-token: write   # AWS OIDC only; no checkout, so no contents access
     steps:
+      - name: Validate deployment configuration
+        env:
+          AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
+          INSTANCE_ID: ${{ vars.ZR9K_INSTANCE_ID }}
+        run: |
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run the manual deployment from main."
+            exit 1
+          fi
+          if [[ -z "$AWS_ROLE_ARN" ]]; then
+            echo "::error::Set the AWS_ROLE_ARN secret (raj one-time OIDC setup, DEPLOY_AUTOMATION.md) before deploying."
+            exit 1
+          fi
+          if [[ -z "$INSTANCE_ID" ]]; then
+            echo "::error::Set the ZR9K_INSTANCE_ID variable before deploying."
+            exit 1
+          fi
+
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ap-south-1
-      - name: SSM deploy with health check + rollback
+
+      - name: Deploy via SSM and wait for result
+        env:
+          INSTANCE_ID: ${{ vars.ZR9K_INSTANCE_ID }}
+          DEPLOY_SHA: ${{ github.sha }}
         run: |
-          aws ssm send-command \
-            --instance-ids "${{ vars.ZR9K_INSTANCE_ID }}" \
+          set -euo pipefail
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid deployment SHA."
+            exit 1
+          fi
+
+          cat > /tmp/deploy-script.sh <<'SCRIPT'
+          set -eu
+          cd /opt/zr9k
+          previous=$(git rev-parse --verify HEAD)
+          git fetch origin main
+          git cat-file -e "$DEPLOY_SHA^{commit}"
+          # Only deploy a commit that is on origin/main.
+          git merge-base --is-ancestor "$DEPLOY_SHA" FETCH_HEAD
+          # Refuse to reset if .env or data/ is tracked/staged in either tree:
+          # they are production secrets + all chat history, never deploy-managed.
+          indexed=$(git ls-files -- .env data)
+          old_tree=$(git ls-tree -r --name-only "$previous" -- .env data)
+          new_tree=$(git ls-tree -r --name-only "$DEPLOY_SHA" -- .env data)
+          if [ -n "$indexed$old_tree$new_tree" ]; then
+            echo "Refusing deploy: .env or data is tracked or staged."
+            exit 1
+          fi
+          if git reset --hard "$DEPLOY_SHA" &&
+             systemctl restart zr9k &&
+             sleep 2 &&
+             curl -fsS --max-time 10 http://127.0.0.1:8080/healthz; then
+            echo "Deployment healthy."
+            exit 0
+          fi
+          echo "Deployment failed; rolling back to $previous."
+          if git reset --hard "$previous" &&
+             systemctl restart zr9k &&
+             sleep 2 &&
+             curl -fsS --max-time 10 http://127.0.0.1:8080/healthz; then
+            echo "Rollback healthy."
+          else
+            echo "Rollback failed or is unhealthy."
+          fi
+          exit 1
+          SCRIPT
+
+          python3 - <<'PY'
+          import json, os
+          with open("/tmp/deploy-script.sh") as f:
+              script = "DEPLOY_SHA=" + os.environ["DEPLOY_SHA"] + "\n" + f.read()
+          with open("/tmp/ssm-parameters.json", "w") as f:
+              json.dump({"commands": [script], "executionTimeout": ["600"]}, f)
+          PY
+
+          command_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
-            --parameters 'commands=[
-              "cd /opt/zr9k && git fetch origin main && git reset --hard origin/main",
-              "systemctl restart zr9k",
-              "sleep 2; curl -fs http://127.0.0.1:8080/healthz || { cd /opt/zr9k && git reset --hard HEAD@{1} && systemctl restart zr9k; exit 1; }"
-            ]'
-          # NOTE: .env and data/ are gitignored/untracked, reset never touches them.
+            --timeout-seconds 120 \
+            --parameters file:///tmp/ssm-parameters.json \
+            --query 'Command.CommandId' \
+            --output text)
+          echo "SSM command: $command_id"
+
+          # send-command is async: poll until terminal so a failed
+          # deploy/rollback fails this job instead of going green.
+          for ((i=0; i<180; i++)); do
+            if status=$(aws ssm get-command-invocation \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" \
+              --query Status \
+              --output text 2>/dev/null); then
+              case "$status" in
+                Success|Failed|Cancelled|TimedOut)
+                  aws ssm get-command-invocation \
+                    --command-id "$command_id" \
+                    --instance-id "$INSTANCE_ID" \
+                    --query '[Status,StandardOutputContent,StandardErrorContent]' \
+                    --output text || true
+                  if [[ "$status" == "Success" ]]; then
+                    exit 0
+                  fi
+                  echo "::error::SSM deployment ended with status $status."
+                  exit 1
+                  ;;
+              esac
+            fi
+            sleep 5
+          done
+          echo "::error::Timed out waiting for the SSM command; inspect it in AWS."
+          exit 1

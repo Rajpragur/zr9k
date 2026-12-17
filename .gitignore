@@ -6,3 +6,10 @@ uploads/
 *.db-shm
 node_modules/
 .DS_Store
+
+# local env variants + keys + Vercel link state (never commit)
+.env.*
+!.env.example
+*.pem
+*.key
+.vercel/
