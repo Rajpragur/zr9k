@@ -445,9 +445,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=24 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v24'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=24') && html.includes('/app.js?v=24') && html.includes('/config.js?v=24'));
+    check('cache bust: SW version + asset ?v=25 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v25'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=25') && html.includes('/app.js?v=25') && html.includes('/config.js?v=25'));
     check('v24 composer cut: standalone height exactly 100%/100dvh, NO safe-area-top added to any height (v22/v23 overshot ~59px, composer/footer sliver)',
       css.includes('@media(display-mode:standalone)') &&
       css.includes('body,#login,#app{height:100%;height:100dvh}') &&
@@ -455,6 +455,11 @@ function wsClient(cookie) {
       !css.includes('calc(100% + env(safe-area-inset-top))') &&
       css.includes('.kb-open #login,.kb-open #app{height:var(--app-height,100dvh)}') &&
       css.includes('#login,#app{height:100vh;height:100dvh;'));
+    check('v25 quote no overlap: positive 3px gap, no negative quote margin, same-side alignment me/them',
+      css.includes('.quote{display:flex;align-items:center;gap:8px;max-width:100%;margin:0 4px 3px;') &&
+      !/\.quote\{[^}]*margin:[^;}]*-\d/.test(css) &&
+      css.includes('.row.them .quote{align-self:flex-start}') &&
+      css.includes('.row.me .quote{align-self:flex-end;'));
     check('v24 safe-area once: header top inset padding once, composer bottom inset via max() not stacked',
       css.includes('header{padding-top:calc(6px + env(safe-area-inset-top))') &&
       css.includes('#composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}') &&

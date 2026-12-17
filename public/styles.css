@@ -105,8 +105,9 @@ header{display:flex;align-items:center;gap:6px;padding:calc(10px + env(safe-area
 }
 
 /* Instagram-style replies: dim transparent quoted block above the reply,
-   connected in the same message line; swipe right to reply. */
-.quote{display:flex;align-items:center;gap:8px;max-width:100%;margin:0 4px -6px;padding:7px 11px;border-radius:16px;background:color-mix(in srgb,var(--them) 55%,transparent);color:var(--muted);font-size:13.5px;line-height:1.3;opacity:.72;cursor:pointer;position:relative;z-index:0}
+   sitting cleanly above its bubble with a small gap (v25: no negative-margin tuck, it overlapped the bubble); swipe right to reply. */
+.quote{display:flex;align-items:center;gap:8px;max-width:100%;margin:0 4px 3px;padding:7px 11px;border-radius:16px;background:color-mix(in srgb,var(--them) 55%,transparent);color:var(--muted);font-size:13.5px;line-height:1.3;opacity:.72;cursor:pointer;position:relative;z-index:0}
+.row.them .quote{align-self:flex-start}
 .row.me .quote{align-self:flex-end;background:color-mix(in srgb,var(--accent) 16%,transparent)}
 .quote .q-sender{font-weight:700;font-size:12px;white-space:nowrap}
 .quote .q-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:300px}
