@@ -27,7 +27,7 @@ live on AWS, health-checked, rollback = revert commit / previous release.
 ### 3. Backend: GitHub Actions -> AWS (secrets once)
 Preferred, no inbound SSH, no long-lived keys:
 - GitHub OIDC -> AWS IAM role (trust only this repo + main branch)
-  -> SSM Run Command on instance `i-0cce0f60e4f253f11`.
+  -> SSM Run Command on instance `<instance-id>`.
 - One-time AWS setup (raj approves): SSM agent + IAM instance profile,
   IAM role for GitHub OIDC with `ssm:SendCommand` on that instance only.
 - GitHub secrets/vars once: `AWS_ROLE_ARN`, `AWS_REGION=ap-south-1`,

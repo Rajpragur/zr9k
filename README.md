@@ -1,107 +1,216 @@
-# Raj Chat — private texting + calls for Raj, Prakhar, Manya
+# zr9k
 
-Ultra-low-latency WebSocket chat for exactly 3 people. Raj sees **Prakhar** and **Manya**; Prakhar and Manya each see only **Raj** (no Prakhar↔Manya chat, media, or calls — enforced server-side).
+A private messenger for three users, built for low-latency 1:1 conversations. Live at [zr9k.in](https://zr9k.in).
+
+One hub user has a separate conversation with each of the other two users. Those two users cannot see, message, or call each other. The server enforces this separation for messages, media, calls, replies, and pins.
+
+Private means access-controlled, not end-to-end encrypted: messages and media are TLS-protected in transit but readable on the server (see [Security model and limits](#security-model-and-limits)).
+
+| Aspect | Detail |
+| --- | --- |
+| Users | Exactly 3 |
+| Runtime | Node.js 22 or later; zero dependencies |
+| Frontend | ~107 KB, no build step |
+| Message acknowledgment | ~40 ms median, measured on a phone in India against the Mumbai backend |
+| Upload limits | 15 MB for photos/GIFs; 100 MB for video by default |
+| Tests | 168 checks |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    H["Hub user · phone/browser"]
+    P["One authorized peer · phone/browser"]
+    V["Vercel · zr9k.in<br/>Static public/"]
+    N["AWS Mumbai · api.zr9k.in<br/>Node.js · HTTP + WebSocket"]
+    D[("SQLite")]
+    U[("Uploads")]
+    W["Web Push service"]
+
+    V -->|PWA assets| H
+    V -->|PWA assets| P
+    H <-->|Direct HTTPS / WSS| N
+    P <-->|Direct HTTPS / WSS| N
+    H <-->|WebRTC P2P, TURN relay if needed| P
+    N --- D
+    N --- U
+    N -->|Web Push| W
+    W --> H
+    W --> P
+```
+
+The diagram shows one authorized pair. The hub has a separate conversation with the other user. Call signaling goes through the backend over WebSocket.
 
 ## Features
 
-- **Text** — optimistic UI, typing indicator, seen receipts, presence, unread badges, auto-reconnect. **Offline outbox**: pending text/GIF sends persist in localStorage, retry with the same `clientId` (8s→60s backoff) until acked, survive reload; server dedupes on `(sender, client_id)` unique index so a lost ack never double-delivers or re-pushes. Sync-on-reconnect reloads active history. Media uploads are idempotent server-side too (duplicate file dropped). E2E design (not yet built): [E2E_DESIGN.md](E2E_DESIGN.md).
-- **Photos & videos** — attach button, paste, or drag-drop. Photos/GIFs ≤15MB (jpg/png/webp/gif/heic), videos ≤100MB (mp4/webm/mov). Upload progress bar, instant placeholder, inline rendering, tap photo for fullscreen, video range-streaming (seek works). Files stored in `data/uploads/`, served **only** to the two people in that conversation.
-- **GIFs (Discord-style)** — GIF button opens picker: trending + search via GIPHY, tap to send. Needs free `GIPHY_API_KEY` (below). Without a key the picker shows a setup message; pasting/dropping GIF files and sending GIF links still works and animates inline.
-- **Link embeds** — paste a link, get a rich preview card (title, description, image, domain). YouTube links embed an inline player. Instagram/X and everything else get a preview card + open link. Previews fetched server-side with SSRF protection (private IPs/localhost/metadata endpoints blocked, redirects re-validated, 5s timeout, 512KB cap, 1h cache). All rendered text is escaped — no HTML injection.
-- **Voice & video calls** — WebRTC peer-to-peer 1:1 (Raj↔Prakhar, Raj↔Manya), signaling over the existing WebSocket. Incoming call accept/decline, mute, camera toggle, speaker switch, end call, duration timer. Google STUN built in; restrictive NATs need TURN (below). **Calls require HTTPS** (browser camera/mic rule) — works on deployed site, not plain-HTTP LAN.
-- **Replies, Instagram-style** — swipe right on a message (phone), or hover ↩ / double-click (laptop). Composer shows a small dim quoted preview with cancel ✕ and the keyboard opens. The sent reply sits in the same message flow with a dim transparent quoted block directly above it (thumbnail for photo/video/GIF, 🔗 for links); tap the quote to jump to the original (brief highlight). Sending a reply does **not** scroll you to the bottom — you stay at the level of the message you replied to, unless you were already at the bottom. `reply_to` is stored server-side and validated against the conversation, so quotes never leak across tabs.
-- **Timestamps, iMessage-style** — hidden by default; swipe/drag the conversation left to reveal the right-hand time column (springs back on release). Tap/click, press-and-hold and hover do not reveal timestamps. Date separators between days.
-- **Clean responsive UI** — desktop two-pane (conversation list + chat), mobile single-pane with back navigation, dark mode, iMessage-style bubbles. PWA: Add to Home Screen, full-screen like an app. Composer is a `contenteditable` div (not a textarea/form control) so iOS does not attach its form-assistant accessory bar (up/down/check) above the keyboard; plain-text paste, auto-grow to 120px, Enter sends on desktop / newline on phone.
-- **Auth** — per-user password, scrypt-hashed, HMAC session cookie (30 days). Each user changes their own password in-app (sidebar → Change password; current password required, 8+ chars, rate-limited); the new hash lives in SQLite (`credentials` table) and changing it revokes that user's other sessions/devices. `.env` `*_PASSWORD_HASH` values are first-boot seeds only — once a DB row exists it wins, so a stale `.env` never resurrects an old password. Zero dependencies, single Node ≥22 server, SQLite history.
+### Messaging
 
-## Run locally / on Raj's laptop
+- Text and GIFs, presence, typing indicators, seen receipts, and unread badges.
+- Swipe or hover to reply; jump from a quote to the original. The server validates `reply_to` within the conversation.
+- Pin messages or delete your own. Swipe left for timestamps; date separators mark the timeline.
 
-```bash
-git clone <your-repo-url> raj-chat-websocket   # or copy this folder
-cd raj-chat-websocket
-cp .env.example .env
-node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # paste as SESSION_SECRET
-node scripts/hash-password.js raj 'password-raj-chooses'        # paste each line into .env
-node scripts/hash-password.js prakhar 'password-prakhar-chooses'
-node scripts/hash-password.js manya 'password-manya-chooses'
-node server.js          # http://localhost:8080
+### Media and links
+
+- Photos and GIFs up to **15 MB**, videos up to **100 MB** by default. Paste or drag and drop, track upload progress, and open media fullscreen. Video supports range streaming.
+- Optional GIPHY picker via `GIPHY_API_KEY`, with a no-key fallback. Get a key from [developers.giphy.com](https://developers.giphy.com/).
+- Server-side link previews block private IPs, localhost, and metadata endpoints, and revalidate redirects. Fetches have a **5-second timeout**, a **512 KB cap**, and a **1-hour cache**.
+- YouTube uses a `youtube-nocookie` embed; other sites get a preview card only.
+- HEIC photos upload fine but may not display inline in some browsers (iPhone Safari can).
+
+### Calls and notifications
+
+- 1:1 WebRTC voice and video with DTLS-SRTP encryption. Google STUN is built in; calling requires HTTPS.
+- TURN is only needed when restrictive or symmetric NAT prevents a direct connection. Calls can fail without it on some mobile or hostel networks; set the `TURN_*` environment variables to use a relay.
+- Zero-dependency Web Push in `push.js`, using VAPID and RFC 8291. Each message or call gets a unique notification tag and push `Topic`, with `renotify`.
+- Push is suppressed while the app is visible. On iOS 16.4+, Web Push requires a Home Screen install.
+- A call notification opens the app, but it only rings if the caller is still calling.
+
+### App experience
+
+- Installable PWA with dark mode, a two-pane desktop layout, and a single-pane mobile layout.
+- A `contenteditable` composer avoids the iOS form accessory bar. Enter sends on desktop and inserts a newline on phones.
+
+## Latency and delivery
+
+The **~40 ms median acknowledgment** was measured on a phone in India against the backend in Mumbai (`ap-south-1`). The browser maintains a direct WSS connection rather than polling or routing through Vercel.
+
+**How a message travels** (text or GIF):
+
+1. The user sends from the composer.
+2. An optimistic bubble appears and the pending send is persisted in the outbox.
+3. The client sends it over WSS.
+4. The server deduplicates it and stores it in SQLite.
+5. The sender receives an acknowledgment; the peer receives the message or a push notification.
+
+The v26 offline outbox uses `localStorage`, survives reloads, and retries with the same `clientId` on an 8–60 second backoff. The acknowledgment reconciles the optimistic bubble.
+
+A unique partial index on `(sender, client_id)` backs this up: on a retry the server finds the original row and returns only an ack — it does not re-deliver or re-push. (An ack confirms the server stored the message, not that the peer has seen it; seen receipts cover that.) Media uploads are also idempotent; duplicates are dropped. The WebSocket reconnects automatically, then reloads the active conversation history.
+
+## Security model and limits
+
+### Access and sessions
+
+- Each user has a separate password. Password hashes use scrypt; the HMAC-authenticated session cookie lasts 30 days.
+- In-app password changes require the current password, enforce an eight-character minimum, and are rate-limited.
+- New hashes are stored in the SQLite `credentials` table. A password change bumps `session_version`, revoking other sessions.
+- `.env` values matching `*_PASSWORD_HASH` are first-boot seeds only. An existing database row takes precedence.
+- Only conversation participants can fetch its media. Rendered text is escaped.
+- Backend CORS and the WebSocket Origin allowlist match the exact `FRONTEND_ORIGIN`.
+- Link-preview fetches restrict internal targets and revalidate redirects to reduce SSRF risk.
+
+### What is not protected
+
+- **Messages and media are not end-to-end encrypted.** TLS protects them in transit, but the server can read the SQLite database and uploads. It can also see metadata.
+- WebRTC encrypts calls; that protection does not extend to messages or media.
+- [E2E_DESIGN.md](E2E_DESIGN.md) proposes per-device X25519 and AES-256-GCM envelopes. It is not a Signal Double Ratchet and the v1 design does not provide per-message forward secrecy.
+
+## Why vanilla and zero-dependency
+
+The backend runs on **Node.js 22 or later**, using built-in `node:sqlite`. `server.js` is about 46 KB and includes a hand-rolled RFC 6455 WebSocket server.
+
+The frontend is vanilla JavaScript with no build step: about **107 KB total**, including `app.js` (~69 KB), `styles.css` (~29 KB), and `index.html` (~8 KB). Browsers run the files in `public/` directly.
+
+For three users, the core server is auditable in one file, with no npm dependency supply chain or build pipeline. There is no `npm install` step: deployment can be a file copy and restart, and nothing beyond the app’s own code sits between keystroke and socket.
+
+## Run locally
+
+Requires Node.js 22 or later (use a current 22/24 LTS where built-in `node:sqlite` needs no flag; developed on Node 24) and access to the private GitHub repository. Only `SESSION_SECRET` and the three password hashes are required; everything else in `.env.example` is optional or has a localhost-friendly default.
+
+1. Clone the repository and copy the configuration template:
+
+   ```sh
+   git clone https://github.com/Rajpragur/zr9k.git
+   cd zr9k
+   cp .env.example .env
+   ```
+
+2. Generate a session secret and paste it into `.env` as `SESSION_SECRET`:
+
+   ```sh
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   ```
+
+3. Generate a password hash for each of the three users. `<username>` must be one of the three usernames defined in `scripts/hash-password.js`. Note the password appears in shell history — clear it or use a throwaway shell. Paste each printed `.env` line over its matching `*_PASSWORD_HASH` placeholder:
+
+   ```sh
+   node scripts/hash-password.js '<username>' '<chosen-password>'
+   ```
+
+4. Start the server and open [http://localhost:8080](http://localhost:8080):
+
+   ```sh
+   npm start
+   ```
+
+For optional Web Push, run `node scripts/gen-vapid.js` and configure the VAPID variables below. The only package scripts are `start`, `test`, and `hash`; there are no build or lint scripts.
+
+## Tests
+
+```sh
+npm test
 ```
 
-Tests (throwaway passwords, temp DB): `node test/test.js` — covers auth, isolation, media upload/serve permissions, SSRF blocking, call signaling, GIF no-key fallback.
+This runs `node test/test.js`: **168 checks** using throwaway passwords and a temporary database. Coverage includes authentication, conversation isolation, media permissions, SSRF protection, call signaling, the GIF no-key fallback, and outbox idempotency.
 
-## GIPHY API key (free, 2 minutes)
+## Deployment
 
-1. Go to https://developers.giphy.com → sign up → **Create an App** → choose **API** (not SDK).
-2. Copy the API key.
-3. Add to `.env`: `GIPHY_API_KEY=your-key-here` and restart server.
+| Host | Role |
+| --- | --- |
+| `zr9k.in` | Vercel serves the static files in `public/`. |
+| `api.zr9k.in` | Node.js on AWS Mumbai (`ap-south-1`) handles the API, WebSockets, and uploads. |
 
-Free tier is rate-limited (fine for 3 people). Never commit the key — `.env` is gitignored.
+The browser connects directly to `api.zr9k.in`: routing WebSocket upgrades and 100 MB uploads through Vercel rewrites is not a fit for this workload, and the direct connection avoids an extra hop. Production uses a session cookie with `Domain=.zr9k.in` and sets `FRONTEND_ORIGIN` to `https://zr9k.in`.
 
-## Calls & TURN
+For an all-in-one alternative, put Caddy in front of Node.js for HTTPS and proxying, and serve the static frontend from the same host.
 
-STUN (Google public) handles most home Wi-Fi. If calls connect on Wi-Fi but fail on mobile data / hostel / office networks, that's symmetric NAT — you need a TURN relay:
+See [DEPLOY.md](DEPLOY.md) for the runbook and [DEPLOY_AUTOMATION.md](DEPLOY_AUTOMATION.md) for the git-push auto-deploy plan. **Back up `data/`**: it holds SQLite and uploads and is not tracked by Git.
 
-- Self-host **coturn** on the same AWS instance (open UDP 3478 + relay range), or use a TURN provider.
-- Set in `.env`: `TURN_URL=turn:chat.yourdomain.com:3478`, `TURN_USERNAME=...`, `TURN_CREDENTIAL=...`, restart.
+## Configuration
 
-Media itself is peer-to-peer encrypted by WebRTC (DTLS-SRTP); TURN only relays encrypted packets.
+See [.env.example](.env.example) for the configuration template.
 
-## Deploy: Vercel frontend + AWS backend (chosen split)
+| Variable | Purpose |
+| --- | --- |
+| `PORT` / `HOST` | Node.js listen port and bind address. |
+| `DB_PATH` / `UPLOAD_DIR` | SQLite database path and upload directory. |
+| `SESSION_SECRET` | HMAC session-signing secret. |
+| `COOKIE_SECURE` | Controls the session cookie’s `Secure` attribute. |
+| `FRONTEND_ORIGIN` | Exact allowed frontend origin for CORS and WebSocket upgrades. |
+| `COOKIE_DOMAIN` / `COOKIE_SAMESITE` | Session cookie domain and `SameSite` policy. |
+| `*_PASSWORD_HASH` | Per-user scrypt hashes for first boot; database rows take precedence. |
+| `GIPHY_API_KEY` | Optional GIPHY picker key. |
+| `TURN_URL` / `TURN_USERNAME` / `TURN_CREDENTIAL` | Optional WebRTC TURN relay settings. |
+| `MAX_IMAGE_MB` / `MAX_VIDEO_MB` | Upload limits; defaults are 15 MB for images/GIFs and 100 MB for video. |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push signing keys and VAPID subject. |
 
-Full runbook: **[DEPLOY.md](DEPLOY.md)**. Summary: Vercel serves only the
-static `public/` shell at `zr9k.in` (`vercel.json`, no build step);
-browser talks directly to `api.zr9k.in` on AWS Mumbai for API, WebSocket
-and uploads (Vercel rewrites can't carry WebSocket upgrades or 100MB video
-uploads, and direct = lower latency). Session cookie `Domain=.zr9k.in`
-covers both subdomains; backend CORS + WS Origin check allow exactly
-`FRONTEND_ORIGIN`. Frontend auto-config in `public/config.js`.
+## Repository layout
 
-## Deploy alternative: all on AWS Mumbai (EC2 or Lightsail, `ap-south-1`) + Caddy HTTPS
-
-Mumbai region = lowest latency in India (~30–80ms phone-to-phone). Tiny instance is enough (chat is light; video files are the only disk use).
-
-```bash
-# on the instance (Ubuntu), Node 22 + Caddy installed, domain DNS -> instance IP
-git clone <your-repo-url> raj-chat && cd raj-chat
-cp .env.example .env   # fill SESSION_SECRET, password hashes, GIPHY_API_KEY, COOKIE_SECURE=1
-node server.js         # or systemd/pm2 to keep it running
+```text
+.
+├── server.js                 # HTTP API, WebSocket server, SQLite, uploads
+├── push.js                   # VAPID and Web Push payload encryption
+├── public/
+│   ├── index.html
+│   ├── app.js
+│   ├── styles.css
+│   ├── config.js
+│   ├── sw.js
+│   ├── manifest.webmanifest
+│   └── icon.svg
+├── scripts/
+│   ├── hash-password.js
+│   └── gen-vapid.js
+├── test/
+│   └── test.js
+├── DEPLOY.md
+├── DEPLOY_AUTOMATION.md
+├── E2E_DESIGN.md
+├── ROADMAP.md
+├── vercel.json
+├── .env.example
+└── data/                     # SQLite and uploads; gitignored, back up separately
 ```
 
-Caddyfile (automatic HTTPS, WebSocket passes through):
+## Roadmap
 
-```
-chat.yourdomain.com {
-    reverse_proxy localhost:8080
-    request_body { max_size 110MB }
-}
-```
-
-Security group: open 80/443 (Caddy), 22 for SSH (your IP only). Keep 8080 closed publicly — only Caddy talks to it. Back up `data/` (SQLite DB + `uploads/`) — that's the entire history and media.
-
-Other hosts work too (Fly.io Mumbai `bom`, Railway/Render with a volume) — anywhere with HTTPS + persistent disk. Free tiers that sleep are bad for chat.
-
-## Env vars
-
-| Var | Meaning |
-|---|---|
-| `PORT` / `HOST` | Listen address (default `8080` / `0.0.0.0`) |
-| `DB_PATH` / `UPLOAD_DIR` | SQLite file / uploads folder (default `./data/chat.db`, `./data/uploads`) |
-| `SESSION_SECRET` | Long random string, required |
-| `COOKIE_SECURE` | `1` behind HTTPS in production |
-| `FRONTEND_ORIGIN` | Split deploy: exact frontend origin(s) for CORS + WS Origin check, e.g. `https://zr9k.in` |
-| `COOKIE_DOMAIN` | Split deploy: `.zr9k.in` so cookie covers frontend + api subdomains |
-| `COOKIE_SAMESITE` | `Lax` default; `None` only for cross-site `*.vercel.app` preview (forces Secure) |
-| `RAJ_PASSWORD_HASH` etc. | `scrypt:salt:hash` from `scripts/hash-password.js` |
-| `GIPHY_API_KEY` | Optional, enables GIF search/trending |
-| `TURN_URL` / `TURN_USERNAME` / `TURN_CREDENTIAL` | Optional TURN relay for calls |
-| `MAX_IMAGE_MB` / `MAX_VIDEO_MB` | Media limits (default 15 / 100) |
-| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web Push notifications; generate with `node scripts/gen-vapid.js` |
-
-## Honest limits
-
-- No end-to-end encryption for messages/media in v1 (TLS in transit; server disk can read DB/uploads). Calls are WebRTC-encrypted peer-to-peer.
-- Web push notifications: implemented zero-dependency (`push.js`, VAPID + RFC 8291). Server pushes on message/call when the recipient is not reachable (client reports hidden immediately on backgrounding; stale >3.5s also counts offline; SW suppresses the banner if the app is visible). Unique notification tag + Topic per message/call with renotify, so every message banners instead of silently replacing the previous one. iPhone needs Home Screen install (iOS 16.4+) + tap Enable in the banner. Tapping a notification opens that chat; a call notification opens the app but the call itself only rings live if the caller is still calling when it opens.
-- Instagram/X embeds are preview cards, not inline players (their embed scripts are blocked for privacy/safety; YouTube uses privacy-enhanced nocookie embed).
-- HEIC photos upload fine but some browsers can't display them inline (iPhone Safari can).
-
-- Long-press (or right-click) a message: Pin/Unpin or Delete (own messages, for everyone). Pinned messages show in a banner under the header; tap it to jump, ✕ to unpin. The composer/keyboard does not move when the menu opens or closes.
+See [ROADMAP.md](ROADMAP.md) for planned work and [E2E_DESIGN.md](E2E_DESIGN.md) for the proposed message and media encryption design. Private project; no public license.
