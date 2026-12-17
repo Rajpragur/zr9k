@@ -445,16 +445,19 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=22 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v22'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=22') && html.includes('/app.js?v=22') && html.includes('/config.js?v=22'));
-    check('v22 gap: iOS standalone height = 100% + safe-area-top once (viewport excludes status bar), tab keeps dvh',
+    check('cache bust: SW version + asset ?v=23 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v23'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=23') && html.includes('/app.js?v=23') && html.includes('/config.js?v=23'));
+    check('v23 composer cut: iOS standalone BODY extended by safe-area-top, #app 100% of it (v22 app-only calc was clipped by fixed overflow:hidden body), tab keeps dvh',
       css.includes('@media(display-mode:standalone)') &&
       css.includes('@supports(-webkit-touch-callout:none)') &&
-      css.includes('#login,#app{height:calc(100% + env(safe-area-inset-top))}') &&
+      css.includes('body{height:calc(100% + env(safe-area-inset-top))}') &&
+      css.includes('#login,#app{height:100%}') &&
+      !css.includes('#login,#app{height:calc(100% + env(safe-area-inset-top))}') &&
+      css.includes('#callOverlay,#lightbox,#pwOverlay,#msgMenuBackdrop{height:calc(100% + env(safe-area-inset-top))}') &&
       css.includes('.kb-open #login,.kb-open #app{height:var(--app-height,100%)}') &&
       css.includes('#login,#app{height:100vh;height:100dvh;'));
-    check('v22 safe-area once: header top inset once, composer bottom inset via max() not stacked',
+    check('v23 safe-area once: header top inset once, composer bottom inset via max() not stacked',
       css.includes('header{padding-top:calc(6px + env(safe-area-inset-top))') &&
       css.includes('#composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}') &&
       !css.includes('padding-bottom:calc(env(safe-area-inset-bottom)'));
