@@ -445,9 +445,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=17 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v17'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=17') && html.includes('/app.js?v=17') && html.includes('/config.js?v=17'));
+    check('cache bust: SW version + asset ?v=18 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v18'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=18') && html.includes('/app.js?v=18') && html.includes('/config.js?v=18'));
     check('push frontend: banner + permission + subscribe flow + SW handlers',
       html.includes('id="pushBanner"') && html.includes('id="pushBtn"') &&
       appJs.includes('Notification.requestPermission()') &&
@@ -585,6 +585,78 @@ function wsClient(cookie) {
       html.includes('apple-mobile-web-app-capable') &&
       html.includes('apple-mobile-web-app-status-bar-style') &&
       css.includes('@media(display-mode:standalone)'));
+
+    // --- secure password change (v18) ---
+    const changePw = (cookie, body) => fetch(BASE + '/api/change-password', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
+      body: JSON.stringify(body) });
+    check('change password: unauthenticated rejected',
+      (await changePw(null, { currentPassword: 'raj-test-pw', newPassword: 'raj-new-password-1', confirmPassword: 'raj-new-password-1' })).status === 401);
+    check('change password: wrong current rejected',
+      (await changePw(raj.cookie, { currentPassword: 'nope-nope', newPassword: 'raj-new-password-1', confirmPassword: 'raj-new-password-1' })).status === 401);
+    check('change password: too short rejected',
+      (await changePw(raj.cookie, { currentPassword: 'raj-test-pw', newPassword: 'short', confirmPassword: 'short' })).status === 400);
+    check('change password: confirm mismatch rejected',
+      (await changePw(raj.cookie, { currentPassword: 'raj-test-pw', newPassword: 'raj-new-password-1', confirmPassword: 'raj-new-password-2' })).status === 400);
+    check('change password: same as current rejected',
+      (await changePw(raj.cookie, { currentPassword: 'raj-test-pw', newPassword: 'raj-test-pw', confirmPassword: 'raj-test-pw' })).status === 400);
+    const changed = await changePw(raj.cookie, { currentPassword: 'raj-test-pw',
+      newPassword: 'raj-new-password-1', confirmPassword: 'raj-new-password-1' });
+    const rajNewCookie = (changed.headers.get('set-cookie') || '').split(';')[0];
+    check('change password: success + fresh session cookie issued',
+      changed.status === 200 && rajNewCookie.startsWith('session=') && rajNewCookie !== raj.cookie);
+    check('change password: old session revoked, current session kept',
+      (await fetch(BASE + '/api/me', { headers: { Cookie: raj.cookie } })).status === 401 &&
+      (await fetch(BASE + '/api/me', { headers: { Cookie: rajNewCookie } })).status === 200);
+    rajWs.send({ type: 'ping', t: Date.now(), seq: 4242 });
+    check('change password: current live socket survives',
+      (await rajWs.waitFor('pong', 3000, m => m.seq === 4242)).seq === 4242);
+    let oldWsRejected = false;
+    try { const c = await Promise.race([wsClient(raj.cookie),
+      wait(1500).then(() => { throw new Error('timeout'); })]); c.ws.close(); }
+    catch { oldWsRejected = true; }
+    check('change password: old session cannot open WebSocket', oldWsRejected);
+    check('change password: old password no longer logs in',
+      (await login('raj', 'raj-test-pw')).status === 401);
+    check('change password: new password logs in',
+      (await login('raj', 'raj-new-password-1')).status === 200);
+    check('change password: other users unaffected',
+      (await fetch(BASE + '/api/me', { headers: { Cookie: manya.cookie } })).status === 200 &&
+      (await login('manya', 'manya-test-pw')).status === 200);
+    // Rate limit: 5 wrong current tries lock the account's change endpoint.
+    let rlStatuses = [];
+    for (let i = 0; i < 5; i++)
+      rlStatuses.push((await changePw(prakhar.cookie, { currentPassword: 'wrong-' + i,
+        newPassword: 'prakhar-new-password', confirmPassword: 'prakhar-new-password' })).status);
+    const rlLocked = await changePw(prakhar.cookie, { currentPassword: 'prakhar-test-pw',
+      newPassword: 'prakhar-new-password', confirmPassword: 'prakhar-new-password' });
+    check('change password: rate limited after 5 wrong current tries (429 + Retry-After)',
+      rlStatuses.every(s => s === 401) && rlLocked.status === 429 && !!rlLocked.headers.get('retry-after'));
+    check('change password UI: sidebar button + sheet fields + endpoint wired',
+      html.includes('id="changePwBtn"') && html.includes('id="pwCurrent"') &&
+      html.includes('id="pwNew"') && html.includes('id="pwConfirm"') &&
+      html.includes('autocomplete="new-password"') &&
+      appJs.includes('/api/change-password') && css.includes('#pwOverlay'));
+    // Persistence: restart on same DB with the ORIGINAL .env hashes.
+    // DB credential must win — new password works, old stays dead, and
+    // the post-change session cookie still validates (version persisted).
+    const server2 = spawn('node', ['server.js'], { cwd: path.join(__dirname, '..'),
+      env: { ...env, PORT: '18100' } });
+    try {
+      const B2 = 'http://127.0.0.1:18100';
+      for (let i = 0; i < 50; i++) {
+        try { if ((await fetch(B2 + '/healthz')).ok) break; } catch {}
+        await wait(100);
+      }
+      const login2 = pw => fetch(B2 + '/api/login', { method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: 'raj', password: pw }) });
+      check('password change persists across restart (DB wins over stale .env)',
+        (await login2('raj-new-password-1')).status === 200 &&
+        (await login2('raj-test-pw')).status === 401 &&
+        (await fetch(B2 + '/api/me', { headers: { Cookie: rajNewCookie } })).status === 200 &&
+        (await fetch(B2 + '/api/me', { headers: { Cookie: raj.cookie } })).status === 401);
+    } finally { server2.kill(); }
     rajWs.ws.close(); prakharWs.ws.close();
   } finally {
     server.kill();

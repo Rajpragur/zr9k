@@ -105,6 +105,44 @@ async function login() {
 $('#loginBtn').onclick = login;
 $('#password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 $('#logout').onclick = async () => { await fetch(api('/api/logout'), { method: 'POST', credentials: 'include' }); location.reload(); };
+// ----- Change password (own account only; server verifies current) -----
+function closePw() {
+  $('#pwOverlay').hidden = true;
+  $('#pwCurrent').value = $('#pwNew').value = $('#pwConfirm').value = '';
+  $('#pwMsg').textContent = ''; $('#pwMsg').className = '';
+  $('#pwSave').disabled = false; $('#pwSave').textContent = 'Change';
+  $('#pwCancel').textContent = 'Cancel';
+  $('#pwSave').onclick = changePassword; // reset after a successful change
+}
+$('#changePwBtn').onclick = () => { closePw(); $('#pwOverlay').hidden = false; $('#pwCurrent').focus(); };
+$('#pwCancel').onclick = closePw;
+$('#pwOverlay').addEventListener('click', e => { if (e.target === $('#pwOverlay')) closePw(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#pwOverlay').hidden) closePw(); });
+async function changePassword() {
+  const msg = $('#pwMsg'), save = $('#pwSave');
+  const current = $('#pwCurrent').value, next = $('#pwNew').value, confirm = $('#pwConfirm').value;
+  const fail = t => { msg.className = ''; msg.textContent = t; };
+  if (!current) return fail('Enter your current password');
+  if (next.length < 8) return fail('New password must be at least 8 characters');
+  if (next !== confirm) return fail('New passwords do not match');
+  if (next === current) return fail('New password must differ from current password');
+  save.disabled = true; save.textContent = 'Changing…'; msg.textContent = '';
+  try {
+    const r = await fetch(api('/api/change-password'), { method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword: current, newPassword: next, confirmPassword: confirm }) });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) { fail(body.error || 'Could not change password'); save.disabled = false; save.textContent = 'Change'; return; }
+    $('#pwCurrent').value = $('#pwNew').value = $('#pwConfirm').value = '';
+    msg.className = 'ok'; msg.textContent = 'Password changed. Other devices signed out.';
+    save.textContent = 'Done'; save.disabled = false;
+    save.onclick = closePw;
+    $('#pwCancel').textContent = 'Close';
+  } catch { fail('Network error — try again'); save.disabled = false; save.textContent = 'Change'; }
+}
+$('#pwSave').onclick = changePassword;
+for (const id of ['#pwCurrent', '#pwNew', '#pwConfirm'])
+  $(id).addEventListener('keydown', e => { if (e.key === 'Enter') changePassword(); });
 function start(info) {
   me = info.user; peers = info.peers;
   const wanted = new URLSearchParams(location.search).get('peer');
@@ -735,6 +773,10 @@ function connect() {
   ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing();
     ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden })); };
   ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear();
+    // If our session was revoked (password changed elsewhere), /api/me
+    // says 401 -> reload to the login screen instead of retrying forever.
+    // A plain network drop leaves /api/me unreachable/ok, so no reload.
+    fetch(api('/api/me'), { credentials: 'include' }).then(r => { if (r.status === 401) location.reload(); }).catch(() => {});
     const pill = $('#latencyPill');
     if (pill) { if (lastGoodMs !== null) pill.classList.add('stale');
       else { pill.textContent = '--ms'; pill.className = 'latency-pill'; } }

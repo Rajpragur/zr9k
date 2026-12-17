@@ -54,15 +54,27 @@ const USERS = {
   prakhar: { name: 'Prakhar', peers: ['raj'] },
   manya: { name: 'Manya', peers: ['raj'] },
 };
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  return `scrypt:${salt.toString('hex')}:${crypto.scryptSync(password, salt, 32).toString('hex')}`;
+}
+function verifyAgainstHash(stored, password) {
+  const parts = String(stored || '').split(':');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const expected = Buffer.from(parts[2], 'hex');
+  if (!expected.length) return false;
+  const actual = crypto.scryptSync(password, Buffer.from(parts[1], 'hex'), expected.length);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
 function verifyPassword(user, password) {
+  // DB credential (set by in-app password change / first-boot migration)
+  // is authoritative. .env hash is only the bootstrap seed + fallback if
+  // no DB row exists yet, so a changed password survives restarts and a
+  // stale .env can never resurrect the old temporary password.
+  const row = credGetStmt.get(user);
+  if (row) return verifyAgainstHash(row.password_hash, password);
   const hash = process.env[user.toUpperCase() + '_PASSWORD_HASH'];
-  if (hash) {
-    const parts = hash.split(':');
-    if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-    const expected = Buffer.from(parts[2], 'hex');
-    const actual = crypto.scryptSync(password, Buffer.from(parts[1], 'hex'), expected.length);
-    return crypto.timingSafeEqual(actual, expected);
-  }
+  if (hash) return verifyAgainstHash(hash, password);
   const plain = process.env[user.toUpperCase() + '_PASSWORD'];
   if (plain) {
     console.warn(`WARN: ${user.toUpperCase()}_PASSWORD is plaintext — use *_PASSWORD_HASH in production`);
@@ -72,10 +84,11 @@ function verifyPassword(user, password) {
   return false;
 }
 function signSession(user) {
-  const payload = Buffer.from(JSON.stringify({ u: user, exp: Date.now() + 30 * 864e5 })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ u: user, v: sessionVersion(user),
+    jti: crypto.randomBytes(12).toString('base64url'), exp: Date.now() + 30 * 864e5 })).toString('base64url');
   return payload + '.' + crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
 }
-function parseSession(req) {
+function parseSessionData(req) {
   const cookie = (req.headers.cookie || '').split(';').map(s => s.trim()).find(s => s.startsWith('session='));
   if (!cookie) return null;
   const [payload, sig] = cookie.slice(8).split('.');
@@ -85,9 +98,15 @@ function parseSession(req) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    return (USERS[data.u] && data.exp > Date.now()) ? data.u : null;
+    if (!USERS[data.u] || !(data.exp > Date.now())) return null;
+    // Version gate: password change bumps the user's version, revoking
+    // every other session. Legacy pre-v18 tokens have no v => version 0,
+    // so existing logins keep working until that user changes password.
+    if ((data.v || 0) !== sessionVersion(data.u)) return null;
+    return { user: data.u, jti: data.jti || null };
   } catch { return null; }
 }
+function parseSession(req) { return parseSessionData(req)?.user || null; }
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const db = new DatabaseSync(DB_PATH);
@@ -101,7 +120,30 @@ CREATE INDEX IF NOT EXISTS idx_pair ON messages(sender, recipient, id);
 CREATE TABLE IF NOT EXISTS push_subscriptions(
   endpoint TEXT PRIMARY KEY, user TEXT NOT NULL, p256dh TEXT NOT NULL,
   auth TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user);`);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subscriptions(user);
+CREATE TABLE IF NOT EXISTS credentials(
+  user TEXT PRIMARY KEY, password_hash TEXT NOT NULL,
+  session_version INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL);`);
+// First-boot migration: seed each user's credential row from the .env
+// scrypt hash (or hash a plaintext *_PASSWORD). INSERT OR IGNORE means
+// existing DB rows always win on later boots — deploy is a no-op for
+// passwords, nobody is logged out, and .env hashes become inert seeds.
+for (const user of Object.keys(USERS)) {
+  const envHash = process.env[user.toUpperCase() + '_PASSWORD_HASH'];
+  const envPlain = process.env[user.toUpperCase() + '_PASSWORD'];
+  let seed = null;
+  if (envHash && /^scrypt:[0-9a-f]+:[0-9a-f]+$/i.test(envHash)) seed = envHash;
+  else if (envPlain) seed = hashPassword(envPlain);
+  if (seed) db.prepare('INSERT OR IGNORE INTO credentials(user,password_hash,session_version,updated_at) VALUES(?,?,0,?)')
+    .run(user, seed, Date.now());
+  else if (!db.prepare('SELECT user FROM credentials WHERE user=?').get(user))
+    console.warn(`WARN: no password configured for ${user} (set ${user.toUpperCase()}_PASSWORD_HASH)`);
+}
+const credGetStmt = db.prepare('SELECT password_hash, session_version FROM credentials WHERE user=?');
+const credSetStmt = db.prepare(`INSERT INTO credentials(user,password_hash,session_version,updated_at) VALUES(?,?,1,?)
+  ON CONFLICT(user) DO UPDATE SET password_hash=excluded.password_hash,
+  session_version=credentials.session_version+1, updated_at=excluded.updated_at`);
+function sessionVersion(user) { return credGetStmt.get(user)?.session_version || 0; }
 const cols = db.prepare('PRAGMA table_info(messages)').all().map(r => r.name);
 for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER'], ['reply_to', 'INTEGER'], ['pinned_at', 'INTEGER'], ['pinned_by', 'TEXT'], ['deleted_at', 'INTEGER']])
   if (!cols.includes(c)) db.exec(`ALTER TABLE messages ADD COLUMN ${c} ${def}`);
@@ -308,7 +350,8 @@ function handleWsMessage(user, msg, socket) {
     }
   } else if (msg.type === 'ping') sendTo(user, { type: 'pong', t: msg.t, seq: msg.seq, serverTime: Date.now() });
 }
-function attachWs(socket, user, head) {
+function attachWs(socket, user, head, jti) {
+  socket._jti = jti || null;
   if (!clients.has(user)) clients.set(user, new Set());
   socket._lastActivity = Date.now();
   clients.get(user).add(socket);
@@ -492,6 +535,62 @@ async function giphy(kind, q) {
     preview: g.images?.fixed_width_small?.url || g.images?.downsized_medium?.url }))
     .filter(g => g.url && isGifUrl(g.url));
 }
+// ---------- password change ----------
+const PW_MIN = 8, PW_MAX = 128;
+// In-memory attempt limiter (single-instance app). Change: 5 wrong
+// current-password tries per user per 15 min. Login: 10 failures per
+// user+IP per 15 min. Success clears the bucket. Passwords are never
+// logged; only the fact of a change is.
+const attemptBuckets = new Map();
+function attemptLocked(key, max) {
+  const b = attemptBuckets.get(key);
+  if (!b) return 0;
+  if (Date.now() - b.start > 15 * 60e3) { attemptBuckets.delete(key); return 0; }
+  return b.fails >= max ? Math.ceil((b.start + 15 * 60e3 - Date.now()) / 1000) : 0;
+}
+function attemptFailed(key) {
+  const now = Date.now(), b = attemptBuckets.get(key);
+  if (!b || now - b.start > 15 * 60e3) attemptBuckets.set(key, { fails: 1, start: now });
+  else b.fails++;
+}
+function clientIp(req) {
+  // Behind Caddy (only ingress in prod) X-Forwarded-For is set by Caddy.
+  return String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
+    req.socket?.remoteAddress || 'unknown';
+}
+async function handleChangePassword(req, res) {
+  const sess = parseSessionData(req);
+  if (!sess) return json(res, 401, { error: 'not logged in' });
+  const origin = req.headers.origin;
+  if (origin && FRONTEND_ORIGINS.length && !FRONTEND_ORIGINS.includes(origin) &&
+      origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}`)
+    return json(res, 403, { error: 'bad origin' });
+  const user = sess.user, key = 'change:' + user;
+  const retry = attemptLocked(key, 5);
+  if (retry) return json(res, 429, { error: 'Too many attempts — try again later' }, { 'Retry-After': String(retry) });
+  const body = await readBody(req);
+  const current = String(body.currentPassword || '');
+  const next = String(body.newPassword || '');
+  const confirm = String(body.confirmPassword || '');
+  if (!current || !verifyPassword(user, current)) {
+    attemptFailed(key);
+    return json(res, 401, { error: 'Current password is wrong' });
+  }
+  if (next.length < PW_MIN) return json(res, 400, { error: `New password must be at least ${PW_MIN} characters` });
+  if (next.length > PW_MAX) return json(res, 400, { error: `New password must be at most ${PW_MAX} characters` });
+  if (next !== confirm) return json(res, 400, { error: 'New passwords do not match' });
+  if (next === current) return json(res, 400, { error: 'New password must differ from current password' });
+  credSetStmt.run(user, hashPassword(next), Date.now()); // bumps session_version
+  attemptBuckets.delete(key);
+  // Revoke other devices: their cookies now fail the version gate, and
+  // their live sockets are dropped here. The requesting session gets a
+  // fresh cookie at the new version and keeps its socket (same jti).
+  for (const sock of clients.get(user) || [])
+    if (sock._jti !== sess.jti) sock.destroy();
+  console.log(`password changed for ${user}; other sessions revoked`);
+  return json(res, 200, { ok: true },
+    { 'Set-Cookie': `session=${signSession(user)}; ${cookieAttrs(30 * 86400)}` });
+}
 // ---------- HTTP ----------
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.json': 'application/json' };
 function json(res, code, obj, headers = {}) {
@@ -527,10 +626,18 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/login' && req.method === 'POST') {
       const { user, password } = await readBody(req);
       const u = String(user || '').toLowerCase();
-      if (!USERS[u] || !verifyPassword(u, String(password || ''))) return json(res, 401, { error: 'Wrong user or password' });
+      const loginKey = 'login:' + u + ':' + clientIp(req);
+      const loginRetry = attemptLocked(loginKey, 10);
+      if (loginRetry) return json(res, 429, { error: 'Too many attempts — try again later' }, { 'Retry-After': String(loginRetry) });
+      if (!USERS[u] || !verifyPassword(u, String(password || ''))) {
+        attemptFailed(loginKey);
+        return json(res, 401, { error: 'Wrong user or password' });
+      }
+      attemptBuckets.delete(loginKey);
       return json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers() },
         { 'Set-Cookie': `session=${signSession(u)}; ${cookieAttrs(30 * 86400)}` });
     }
+    if (url.pathname === '/api/change-password' && req.method === 'POST') return handleChangePassword(req, res);
     if (url.pathname === '/api/logout' && req.method === 'POST')
       return json(res, 200, { ok: true }, { 'Set-Cookie': `session=; ${cookieAttrs(0)}` });
     if (url.pathname === '/api/me') {
@@ -609,10 +716,11 @@ server.on('upgrade', (req, socket, head) => {
       origin !== `https://${req.headers.host}` && origin !== `http://${req.headers.host}`) {
     socket.destroy(); return;
   }
-  const user = parseSession(req);
-  if (!user || !req.headers['sec-websocket-key']) { socket.destroy(); return; }
+  const sess = parseSessionData(req);
+  if (!sess || !req.headers['sec-websocket-key']) { socket.destroy(); return; }
+  const user = sess.user;
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
     `Sec-WebSocket-Accept: ${wsAcceptKey(req.headers['sec-websocket-key'])}\r\n\r\n`);
-  attachWs(socket, user, head);
+  attachWs(socket, user, head, sess.jti);
 });
 server.listen(PORT, HOST, () => console.log(`Raj Chat on http://${HOST}:${PORT} db=${DB_PATH} uploads=${UPLOAD_DIR}`));

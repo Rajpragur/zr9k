@@ -390,3 +390,22 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 .msg-menu-icon{display:grid;place-items:center;flex:none}
 .msg-menu-icon svg{width:20px;height:20px;display:block}
 @media(prefers-reduced-motion:reduce){#msgMenu{animation:none}}
+
+/* Change password: quiet sidebar row + simple centred sheet */
+#changePwBtn{margin-top:auto;border:0;border-top:1px solid var(--line);background:none;color:var(--muted);font-size:15px;text-align:left;padding:16px 18px calc(16px + env(safe-area-inset-bottom));cursor:pointer}
+#changePwBtn:active{opacity:.6}
+#pwOverlay{position:fixed;inset:0;z-index:55;background:rgba(0,0,0,.45);display:grid;place-items:center;padding:20px}
+#pwOverlay[hidden]{display:none}
+.pw-card{width:min(360px,100%);background:var(--bg);color:var(--fg);border-radius:20px;padding:22px;display:flex;flex-direction:column;gap:12px;box-shadow:0 18px 50px rgba(0,0,0,.3)}
+.pw-card h2{font-size:20px}
+.pw-sub{color:var(--muted);font-size:14px;margin-top:-6px}
+.pw-card input{padding:13px 14px;border-radius:12px;border:1px solid var(--line);font-size:16px;background:var(--panel);color:var(--fg);outline:none;width:100%}
+.pw-card input:focus{border-color:var(--accent)}
+#pwMsg{min-height:18px;font-size:14px;color:#ff3b30}
+#pwMsg.ok{color:#34c759}
+.pw-actions{display:flex;gap:10px}
+.pw-actions button{flex:1;padding:13px;border-radius:12px;border:0;font-size:16px;font-weight:600;cursor:pointer;min-height:48px}
+#pwCancel{background:var(--panel);color:var(--fg)}
+#pwSave{background:var(--accent);color:#fff}
+.pw-actions button:disabled{opacity:.55}
+.pw-actions button:active{opacity:.75}
