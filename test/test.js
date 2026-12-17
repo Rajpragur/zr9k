@@ -445,14 +445,19 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=21 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v21'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=21') && html.includes('/app.js?v=21') && html.includes('/config.js?v=21'));
-    check('v20 gap: standalone app height 100% (dvh undershoots iOS PWA), tab keeps dvh',
+    check('cache bust: SW version + asset ?v=22 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v22'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=22') && html.includes('/app.js?v=22') && html.includes('/config.js?v=22'));
+    check('v22 gap: iOS standalone height = 100% + safe-area-top once (viewport excludes status bar), tab keeps dvh',
       css.includes('@media(display-mode:standalone)') &&
-      css.includes('#login,#app{height:100%}') &&
+      css.includes('@supports(-webkit-touch-callout:none)') &&
+      css.includes('#login,#app{height:calc(100% + env(safe-area-inset-top))}') &&
       css.includes('.kb-open #login,.kb-open #app{height:var(--app-height,100%)}') &&
       css.includes('#login,#app{height:100vh;height:100dvh;'));
+    check('v22 safe-area once: header top inset once, composer bottom inset via max() not stacked',
+      css.includes('header{padding-top:calc(6px + env(safe-area-inset-top))') &&
+      css.includes('#composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}') &&
+      !css.includes('padding-bottom:calc(env(safe-area-inset-bottom)'));
     check('v20 gap: messages bottom padding minimal 8px',
       css.includes('scrollbar-width:none;padding-bottom:8px}'));
     check('v20 kb pin: stickBottom tracked pre-resize, pin only if stuck, no yank reading history',

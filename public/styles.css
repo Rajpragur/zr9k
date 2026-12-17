@@ -326,13 +326,24 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 .kb-open #composer{padding-top:6px}
 .kb-open #typing{min-height:0;padding-top:0;padding-bottom:0}
 @media(display-mode:standalone){
-  /* v20: iOS standalone 100dvh undershoots the real screen (black gap
-     ~130px below composer, keyboard closed). html/body are height:100%
-     and body is fixed inset:0, so 100% = true screen height here.
-     Browser tab keeps 100dvh (Safari toolbar tracking). kb-open still
-     wins via --app-height (more specific selector below order). */
+  /* v22: iOS standalone (black-translucent + viewport-fit=cover) lays out
+     from y=0 under the status bar, but the viewport/100% height is the
+     screen MINUS the status bar -- so height:100% (v20) still left a
+     status-bar-sized black gap below the composer and the whole window
+     sat a little up (Raj screenshot 11:35). Add the top inset back to the
+     height exactly once: header padding-top safe-area (once) puts the
+     header below the status bar, composer padding-bottom safe-area
+     (once, max() not calc(+)) is only the home-indicator inset, and the
+     app bottom now lands on the true screen bottom. Gated to iOS via
+     -webkit-touch-callout (Android standalone viewport is already full
+     height; adding its inset would overshoot). Browser tab keeps 100dvh.
+     kb-open still wins via --app-height (visual viewport, unchanged). */
   #login,#app{height:100%}
   #callOverlay,#lightbox{height:100%}
+  @supports(-webkit-touch-callout:none){
+    #login,#app{height:calc(100% + env(safe-area-inset-top))}
+    #callOverlay,#lightbox{height:calc(100% + env(safe-area-inset-top))}
+  }
   .kb-open #login,.kb-open #app{height:var(--app-height,100%)}
   #composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
   .kb-open #composer{padding-bottom:6px}
