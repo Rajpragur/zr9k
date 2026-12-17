@@ -1,6 +1,10 @@
-# zr9k E2E encryption — design (not yet implemented)
+# zr9k E2E encryption — v1 slice implemented, feature-flagged
 
-Status: design only, 17 Dec 2026. Current state: TLS in transit, server
+Status: 17 Dec 2026 — opt-in slice in public/e2e.js (per-device ECDH
+X25519/P-256, AES-256-GCM envelope, HKDF wrap), server device-key store +
+ciphertext relay gated by E2E_ENABLED=1 and per-device localStorage
+zr9k-e2e=1. NOT deployed/enabled in prod. Media E2E, ratchet, recovery
+backup, key-change UI still pending. Plaintext flow unchanged when off. Current state: TLS in transit, server
 disk can read messages/media. Calls are WebRTC DTLS-SRTP encrypted.
 Do not claim E2E anywhere until this ships and is verified.
 

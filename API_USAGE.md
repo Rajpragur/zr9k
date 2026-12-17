@@ -25,3 +25,8 @@ Well under any plausible $50 cap at these token counts, exact $ unknown.
 - Design worker: cancelled stuck >10 min, usage unreported
 Totals incl. earlier slice: ~482,820 input / ~78,067 output tokens.
 Well inside $50 cap at any plausible pricing; exact $ unverified.
+
+## 2026-12-17 P0 fix wave + E2E slice
+- Terra SSRF plan: 254 in / 776 out
+- Terra error-finder gate: 3,341 in / 1,503 out
+- Sol/Astra: none this wave (Muse orchestrated/integrated)

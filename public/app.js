@@ -79,6 +79,7 @@ document.addEventListener('focusout', () => { setTimeout(syncAppHeight, 60); set
 document.querySelector('#messages')?.addEventListener('scroll', e => {
   const el = e.target;
   stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+  if (el.scrollTop < 240 && active && typeof loadOlder === 'function') loadOlder(active);
 }, { passive: true });
 // Split deploy runtime config (see public/config.js + DEPLOY.md).
 // Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
@@ -95,6 +96,9 @@ const historyCache = {}; // peer -> messages, instant tab switch
 const preview = {}; // peer -> {text, ts} for sidebar
 const msgStore = new Map(); // id -> message (for reply quotes)
 let replyTarget = null; // Instagram-style: message being replied to
+const drafts = {}; // peer -> composer text (never carries across chats)
+const historyMeta = {}; // peer -> {hasMore, nextBefore, loadingOlder}
+let e2eEnabled = false;
 for (const u of Object.keys(NAMES)) {
   const b = document.createElement('button');
   b.textContent = NAMES[u]; if (u === 'raj') b.className = 'sel';
@@ -161,7 +165,7 @@ $('#pwSave').onclick = changePassword;
 for (const id of ['#pwCurrent', '#pwNew', '#pwConfirm'])
   $(id).addEventListener('keydown', e => { if (e.key === 'Enter') changePassword(); });
 function start(info) {
-  me = info.user; peers = info.peers;
+  me = info.user; peers = info.peers; e2eEnabled = !!info.e2eEnabled; if (window.ZR9K_E2E) ZR9K_E2E.init({api, me: () => me, enabled: () => e2eEnabled});
   const wanted = new URLSearchParams(location.search).get('peer');
   active = peers.includes(wanted) ? wanted : peers[0];
   if (info.iceServers) iceServers = info.iceServers;
@@ -195,25 +199,32 @@ function renderTabs() {
 }
 function openChat(peer, focusMobile) {
   stopTyping(); hideTyping(); stickBottom = true;
+  if (active) drafts[active] = composerText(); // save even same-peer re-click
   active = peer; unread[peer] = 0; cancelReply(); closeMsgMenu(); renderTabs(); renderPinned(peer); loadHistory(peer);
+  inputEl.textContent = drafts[peer] || ''; syncComposer();
   if (focusMobile) $('#app').classList.add('chat-open');
   if (window.innerWidth > 760) focusComposer();
 }
 $('#backBtn').onclick = () => { stopTyping(); $('#app').classList.remove('chat-open'); };
-function renderMessages(peer, messages) {
+function renderMessages(peer, messages, opts = {}) {
   const box = $('#messages');
+  const prevScroll = box.scrollTop, prevHeight = box.scrollHeight;
+  const wasNear = nearBottom();
   box.innerHTML = ''; lastDayKey = null; setReveal(0);
+  renderBatch = document.createDocumentFragment();
   if (!messages.length && !outboxLoad().some(x => x.to === peer)) {
     const empty = document.createElement('div'); empty.className = 'empty-state';
     empty.innerHTML = '<div class="empty-avatar"></div><div class="empty-name"></div>' +
       '<div class="empty-hint">No messages yet. Say hi.</div>';
     empty.querySelector('.empty-avatar').textContent = NAMES[peer][0];
     empty.querySelector('.empty-name').textContent = NAMES[peer];
+    renderBatch = null;
     box.appendChild(empty);
     return 0;
   }
   let lastId = 0;
-  for (const m of messages) { addBubble(m, m.sender === me); lastId = Math.max(lastId, m.id || 0); }
+  try { for (const m of messages) { addBubble(m, m.sender === me); lastId = Math.max(lastId, m.id || 0); } }
+  finally { if (renderBatch) { box.appendChild(renderBatch); renderBatch = null; } }
   // Pending outbox bubbles (offline/reload) not yet in server history.
   const known = new Set(messages.map(m => String(m.client_id || m.clientId || '')));
   for (const item of outboxLoad())
@@ -223,10 +234,13 @@ function renderMessages(peer, messages) {
   refreshOutgoingStatus();
   const last = messages[messages.length - 1];
   if (last) preview[peer] = { text: quoteSnippet(last) || 'Media', ts: last.created_at };
-  scrollDown();
+  if (opts.preserveScroll) box.scrollTop = prevScroll + (box.scrollHeight - prevHeight);
+  else if (opts.onlyIfNearBottom && !wasNear) box.scrollTop = prevScroll;
+  else scrollDown();
   return lastId;
 }
 async function loadHistory(peer) {
+  const isRefresh = !!historyCache[peer];
   // Instant paint from cache (fast tab switch), then refresh in background.
   if (historyCache[peer]) {
     markSeen(peer, renderMessages(peer, historyCache[peer]));
@@ -236,20 +250,39 @@ async function loadHistory(peer) {
   try {
     const r = await fetch(api('/api/history?peer=' + peer), { credentials: 'include' });
     if (!r.ok) return;
-    const { messages, pinned } = await r.json();
-    historyCache[peer] = messages;
+    const { messages, pinned, hasMore, nextBefore } = await r.json();
+    if (window.ZR9K_E2E) { try { await ZR9K_E2E.decryptAll(messages); } catch {} }
+    const older = (historyCache[peer] || []).filter(m => m.id && messages.length && m.id < messages[0].id);
+    historyCache[peer] = [...older, ...messages];
+    historyMeta[peer] = { hasMore: !!hasMore, nextBefore, loadingOlder: false };
     pinnedByPeer[peer] = pinned || messages.filter(m => m.pinned_at);
     renderPinned(peer);
     if (peer !== active) { renderTabs(); return; }
-    markSeen(peer, renderMessages(peer, messages));
+    markSeen(peer, renderMessages(peer, historyCache[peer], { onlyIfNearBottom: isRefresh }));
     renderTabs();
   } catch {
     if (peer === active && !historyCache[peer])
       $('#messages').innerHTML = '<div class="empty-state"><div class="empty-hint">Could not load — check connection</div></div>';
   }
 }
+async function loadOlder(peer) {
+  const meta = historyMeta[peer];
+  if (!meta?.hasMore || meta.loadingOlder || !meta.nextBefore) return;
+  meta.loadingOlder = true;
+  try {
+    const r = await fetch(api(`/api/history?peer=${peer}&before=${meta.nextBefore}&limit=100`), { credentials: 'include' });
+    if (!r.ok) { meta.loadingOlder = false; return; }
+    const { messages, hasMore, nextBefore } = await r.json();
+    if (window.ZR9K_E2E) { try { await ZR9K_E2E.decryptAll(messages); } catch {} }
+    const known = new Set((historyCache[peer] || []).map(m => m.id));
+    historyCache[peer] = [...messages.filter(m => !known.has(m.id)), ...(historyCache[peer] || [])];
+    historyMeta[peer] = { hasMore: !!hasMore, nextBefore, loadingOlder: false };
+    if (peer === active) renderMessages(peer, historyCache[peer], { preserveScroll: true });
+  } catch { meta.loadingOlder = false; }
+}
 function fmtTime(ts) { return new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
 let lastDayKey = null;
+let renderBatch = null; // DocumentFragment during bulk render (no quadratic reflow)
 function dayKey(ts) { const d = new Date(ts); return d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate(); }
 function fmtDaySep(ts) {
   const d = new Date(ts), now = new Date();
@@ -267,7 +300,7 @@ function maybeDateSeparator(ts) {
   lastDayKey = key;
   const sep = document.createElement('div');
   sep.className = 'date-sep'; sep.textContent = fmtDaySep(ts);
-  $('#messages').appendChild(sep);
+  (renderBatch || $('#messages')).appendChild(sep);
 }
 function scrollDown(smooth) { const el = $('#messages');
   if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
@@ -283,6 +316,7 @@ function scrollAfterSend(isReply, wasAtBottom) {
   if (!isReply || wasAtBottom) scrollDown();
 }
 function markSeen(peer, upToId) {
+  if (peer !== active) return; // never mark unseen conversation read
   if (!upToId || (seenUpTo[peer] || 0) >= upToId) return;
   seenUpTo[peer] = upToId;
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'seen', peer, upToId }));
@@ -329,7 +363,7 @@ function openLightbox(kind, src) {
   el.src = src; if (kind === 'video') { el.controls = true; el.autoplay = true; el.playsInline = true; }
   body.appendChild(el); $('#lightbox').hidden = false;
 }
-$('#lightboxClose').onclick = () => { $('#lightbox').hidden = true; $('#lightboxBody').innerHTML = ''; };
+$('#lightboxClose').onclick = () => { $('#lightbox').hidden = true; const v = $('#lightboxBody video'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); } $('#lightboxBody').innerHTML = ''; };
 $('#lightbox').addEventListener('click', e => { if (e.target.id === 'lightbox') $('#lightboxClose').click(); });
 function quoteSnippet(q) {
   if (!q) return '';
@@ -440,7 +474,7 @@ function addBubble(m, mine) {
     const wrap = document.createElement('div'); wrap.className = 'media-wrap';
     const src = m.localUrl || (m.media_id ? api('/api/media/' + m.media_id) : m.text);
     const el = document.createElement(kind === 'video' ? 'video' : 'img');
-    el.src = src; el.loading = 'lazy';
+    el.src = src; el.loading = 'lazy'; el.decoding = 'async'; el.onerror = () => wrap.classList.add('media-error');
     if (kind === 'video') { el.controls = true; el.playsInline = true; el.preload = 'metadata'; }
     el.onload = () => { if (nearBottom()) scrollDown(); };
     wrap.appendChild(el);
@@ -476,8 +510,8 @@ function addBubble(m, mine) {
   ts.textContent = fmtTime(m.created_at);
   ts.setAttribute('aria-hidden', 'true');
   row.appendChild(ts);
-  $('#messages').appendChild(row);
-  refreshOutgoingStatus();
+  (renderBatch || $('#messages')).appendChild(row);
+  if (!renderBatch) refreshOutgoingStatus();
   return row;
 }
 
@@ -757,6 +791,12 @@ function animateReveal(target) {
 })();
 
 let reconnectMs = 500;
+const wsQueue = []; // pin/delete etc while socket reconnecting (cap 50)
+function wsSendWhenReady(payload) {
+  if (ws?.readyState === 1) { ws.send(payload); return true; }
+  if (wsQueue.length >= 50) return false;
+  wsQueue.push(payload); return true;
+}
 const sentAt = new Map(); // clientId -> performance.now() for ack latency
 const rttSamples = [];
 const pendingPings = new Map(); // seq -> performance.now() sent
@@ -797,6 +837,7 @@ function connect() {
   ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
   ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing();
     ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden }));
+    while (wsQueue.length) ws.send(wsQueue.shift());
     outboxFlush(); // resend unacked with same clientIds (server dedupes)
     if (active) loadHistory(active); }; // sync-on-reconnect
   ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear(); hideTyping(); isTyping = false; typingPeer = null;
@@ -812,6 +853,8 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.type === 'pong') onPong(m); else if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
     else if (m.type === 'message') {
+      if (m.kind === 'e2e' && window.ZR9K_E2E) { ZR9K_E2E.decryptOne(m).then(() => {
+        if (m.from === active) loadHistory(active); }); }
       if (m.from === active) hideTyping(); // message arrived: no longer typing
       (historyCache[m.from] ||= []).push(m);
       preview[m.from] = { text: quoteSnippet(m) || 'Media', ts: m.created_at };
@@ -840,7 +883,8 @@ function connect() {
         sentAt.delete(String(m.clientId));
         const bar = row.querySelector('.upload-bar'); if (bar) bar.remove(); }
     } else if (m.type === 'seen') {
-      document.querySelectorAll('.row.me').forEach(row => {
+      if (m.by !== active) { /* seen for other tab: don't touch this view */ }
+      else document.querySelectorAll('.row.me').forEach(row => {
         if (row.dataset.id && Number(row.dataset.id) <= m.upToId)
           row.dataset.status = 'seen';
       });
@@ -871,10 +915,14 @@ function outboxLoad() {
   catch { return []; }
 }
 function outboxSave(items) {
-  try { localStorage.setItem(outboxKey(), JSON.stringify(items.slice(-OUTBOX_MAX))); }
-  catch {} // quota/private mode: send still attempted live, just not durable
+  try { localStorage.setItem(outboxKey(), JSON.stringify(items)); return true; }
+  catch { return false; } // quota/private mode: caller must surface, not silently lose
 }
-function outboxAdd(item) { const items = outboxLoad(); items.push(item); outboxSave(items); }
+function outboxAdd(item) {
+  const items = outboxLoad();
+  if (items.length >= OUTBOX_MAX) return false; // never slice-drop oldest silently
+  items.push(item); return outboxSave(items);
+}
 function outboxRemove(clientId) {
   clearTimeout(outboxTimers.get(clientId)); outboxTimers.delete(clientId);
   outboxSave(outboxLoad().filter(x => x.clientId !== clientId));
@@ -906,8 +954,21 @@ function sendText(text, kind) {
   scrollAfterSend(!!reply, wasAtBottom); // reply: stay where you were
   cancelReply();
   sentAt.set(clientId, performance.now());
-  outboxAdd({ clientId, to: active, text, kind: kind || 'text',
+  const durable = outboxAdd({ clientId, to: active, text, kind: kind || 'text',
     replyTo: reply?.id || null, created_at: Date.now(), attempts: 0 });
+  if (!durable && ws?.readyState !== 1) {
+    const row = document.querySelector(`[data-client-id="${CSS.escape(clientId)}"]`);
+    if (row) { row.dataset.failed = 'Not saved — storage full/offline'; refreshOutgoingStatus(); }
+    return;
+  }
+  if (window.ZR9K_E2E && e2eEnabled && localStorage.getItem('zr9k-e2e') === '1') {
+    ZR9K_E2E.encryptFor(active, text).then(envelope => {
+      if (!envelope) { outboxFlush(); return; }
+      outboxRemove(clientId);
+      wsSendWhenReady(JSON.stringify({ type: 'e2e-send', to: active, clientId, envelope }));
+    }).catch(() => outboxFlush());
+    return;
+  }
   outboxFlush(); // no-op offline; ws.onopen flushes on reconnect
 }
 const inputEl = $('#input');
@@ -1061,11 +1122,17 @@ function uploadFile(file) {
     if (e.lengthComputable) { const bar = row.querySelector('.upload-bar'); if (bar) bar.style.width = (e.loaded / e.total * 100) + '%'; }
   };
   xhr.onload = () => {
+    URL.revokeObjectURL(localUrl);
     if (xhr.status !== 200) {
       row.dataset.failed = 'Failed: ' + (JSON.parse(xhr.responseText || '{}').error || xhr.status); refreshOutgoingStatus();
+    } else {
+      try { const msg = JSON.parse(xhr.responseText).message;
+        const el = row.querySelector('img,video');
+        if (el && msg?.media_id) el.src = api('/api/media/' + msg.media_id);
+      } catch {}
     }
   };
-  xhr.onerror = () => { row.dataset.failed = 'Upload failed'; refreshOutgoingStatus(); };
+  xhr.onerror = () => { URL.revokeObjectURL(localUrl); row.dataset.failed = 'Upload failed'; refreshOutgoingStatus(); };
   xhr.send(file);
 }
 // Attach while keyboard open (iOS): tapping + with the composer raised made
@@ -1225,6 +1292,9 @@ fetch(api('/api/me'), { credentials: 'include' }).then(async r => { if (r.ok) st
 // ----- WebRTC 1:1 voice/video calls (signaling over WebSocket) -----
 let pc = null, localStream = null, callPeer = null, callId = null, callVideo = false;
 let callStartedAt = null, callTimerInt = null, pendingOffer = null, muted = false, camOff = false;
+let pendingIce = []; // candidates arriving before accept/remote description
+async function flushIce() { const q = pendingIce; pendingIce = [];
+  for (const c of q) { try { await pc.addIceCandidate(c); } catch {} } }
 function callSignal(kind, extra = {}) {
   if (ws?.readyState === 1)
     ws.send(JSON.stringify({ type: 'call', to: callPeer, kind, video: callVideo, callId, ...extra }));
@@ -1280,6 +1350,7 @@ async function acceptCall() {
   showCall('Connecting…');
   newPeerConnection();
   await pc.setRemoteDescription(pendingOffer.sdp);
+  await flushIce();
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
   callSignal('answer', { sdp: pc.localDescription.toJSON() });
@@ -1287,7 +1358,7 @@ async function acceptCall() {
 }
 function cleanupCall() {
   if (callTimerInt) clearInterval(callTimerInt);
-  callTimerInt = null; callStartedAt = null; pendingOffer = null;
+  callTimerInt = null; callStartedAt = null; pendingOffer = null; pendingIce = [];
   if (pc) { pc.close(); pc = null; }
   if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
   $('#remoteVideo').srcObject = null; $('#localVideo').srcObject = null;
@@ -1312,8 +1383,10 @@ async function handleCallSignal(m) {
     if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   } else if (m.kind === 'answer' && pc && m.from === callPeer) {
     await pc.setRemoteDescription(m.sdp);
-  } else if (m.kind === 'ice' && pc && m.from === callPeer && m.candidate) {
-    try { await pc.addIceCandidate(m.candidate); } catch {}
+    await flushIce();
+  } else if (m.kind === 'ice' && m.from === callPeer && m.candidate) {
+    if (pc && pc.remoteDescription) { try { await pc.addIceCandidate(m.candidate); } catch {} }
+    else if (pendingIce.length < 100) pendingIce.push(m.candidate);
   } else if (['end', 'decline', 'busy'].includes(m.kind) && m.from === callPeer) {
     $('#callState').textContent = m.kind === 'busy' ? 'Busy' : m.kind === 'decline' ? 'Declined' : 'Call ended';
     setTimeout(cleanupCall, 900);

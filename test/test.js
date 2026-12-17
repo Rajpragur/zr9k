@@ -472,9 +472,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=26 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v26'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=26') && html.includes('/app.js?v=26') && html.includes('/config.js?v=26'));
+    check('cache bust: SW version + asset ?v=27 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v27'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=27') && html.includes('/app.js?v=27') && html.includes('/config.js?v=27'));
     check('v24 composer cut: standalone height exactly 100%/100dvh, NO safe-area-top added to any height (v22/v23 overshot ~59px, composer/footer sliver)',
       css.includes('@media(display-mode:standalone)') &&
       css.includes('body,#login,#app{height:100%;height:100dvh}') &&
@@ -716,6 +716,77 @@ function wsClient(cookie) {
         (await fetch(B2 + '/api/me', { headers: { Cookie: rajNewCookie } })).status === 200 &&
         (await fetch(B2 + '/api/me', { headers: { Cookie: raj.cookie } })).status === 401);
     } finally { server2.kill(); }
+
+    // --- P0 fix wave regression tests ---
+    const page1 = await (await fetch(BASE + '/api/history?peer=manya&limit=2',
+      { headers: { Cookie: rajNewCookie } })).json();
+    check('history pagination: limit + hasMore + nextBefore',
+      page1.messages.length === 2 && page1.hasMore === true && page1.nextBefore === page1.messages[0].id);
+    const page2 = await (await fetch(BASE + `/api/history?peer=manya&limit=2&before=${page1.nextBefore}`,
+      { headers: { Cookie: rajNewCookie } })).json();
+    check('history pagination: older page disjoint + descending cursor',
+      page2.messages.length === 2 && page2.messages.every(m => m.id < page1.nextBefore));
+    const suffix = await fetch(mediaUrl, { headers: { Cookie: rajNewCookie, Range: 'bytes=-4' } });
+    check('media suffix range: last N bytes 206', suffix.status === 206 &&
+      suffix.headers.get('content-range') === `bytes ${png.length - 4}-${png.length - 1}/${png.length}` &&
+      (await suffix.arrayBuffer()).byteLength === 4);
+    check('media invalid range 416', (await fetch(mediaUrl,
+      { headers: { Cookie: rajNewCookie, Range: 'bytes=abc' } })).status === 416);
+    for (const evil of ['https://[::1]/x', 'https://[::ffff:127.0.0.1]/x', 'https://[::ffff:7f00:1]/x',
+        'https://[fe80::1]/x', 'https://[fd00::1]/x', 'https://web.push.apple.com.evil.example/x',
+        'https://evilweb.push.apple.com@127.0.0.1/x']) {
+      const r = await fetch(BASE + '/api/push/subscribe', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
+        body: JSON.stringify({ endpoint: evil, keys: fakeSub.keys }) });
+      check('push SSRF blocked: ' + evil, r.status === 400);
+    }
+    for (const evil of ['http://[::1]/', 'http://[::ffff:7f00:1]/', 'http://[fe80::1]/', 'http://user:pass@127.0.0.1/']) {
+      const r = await fetch(BASE + '/api/link-preview', { method: 'POST',
+        headers: { Cookie: rajNewCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ url: evil }) });
+      check('link-preview SSRF blocked: ' + evil, r.status === 403 || r.status === 400);
+    }
+    check('malformed login body types do not crash',
+      (await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user: 123, password: { x: 1 } }) })).status === 401 &&
+      (await fetch(BASE + '/healthz')).ok);
+    check('client P0: wsSendWhenReady queue for pin/delete',
+      appJs.includes('function wsSendWhenReady') && appJs.includes('while (wsQueue.length)'));
+    check('client P0: drafts per peer, seen guards, outbox no silent loss',
+      appJs.includes('drafts[active] = composerText()') &&
+      appJs.includes('if (peer !== active) return; // never mark') &&
+      appJs.includes('if (m.by !== active)') &&
+      appJs.includes('never slice-drop oldest silently'));
+    check('client P0: ICE queue pre-accept + object URL revoke + fragment render',
+      appJs.includes('pendingIce') && appJs.includes('flushIce') &&
+      appJs.includes('URL.revokeObjectURL(localUrl)') &&
+      appJs.includes('renderBatch = document.createDocumentFragment()'));
+    check('client pagination: loadOlder on scroll top, preserve scroll',
+      appJs.includes('async function loadOlder') && appJs.includes('preserveScroll: true'));
+    // --- E2E feature-flagged slice ---
+    const e2eJwk = { kty: 'OKP', crv: 'X25519', x: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' };
+    const keyRes = await fetch(BASE + '/api/e2e/keys', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
+      body: JSON.stringify({ deviceId: 'device1234', alg: 'X25519', publicJwk: e2eJwk }) });
+    check('e2e device key register', keyRes.status === 200 && !!(await keyRes.json()).fingerprint);
+    check('e2e private key in JWK rejected', (await fetch(BASE + '/api/e2e/keys', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },
+      body: JSON.stringify({ deviceId: 'device1234', alg: 'X25519', publicJwk: { ...e2eJwk, d: 'secret' } }) })).status === 400);
+    const peerKeys = await (await fetch(BASE + '/api/e2e/keys?peer=manya',
+      { headers: { Cookie: rajNewCookie } })).json();
+    check('e2e peer public keys listed for peer only', peerKeys.enabled === true && peerKeys.keys.length === 1);
+    check('e2e keys isolation prakhar->manya blocked',
+      (await fetch(BASE + '/api/e2e/keys?peer=manya', { headers: { Cookie: prakhar.cookie } })).status === 401);
+    const envelope = JSON.stringify({ v: 1, iv: 'aXY', ct: 'Y2lwaGVy', keys: [{ deviceId: 'device1234' }] });
+    const rajWs2 = await wsClient(rajNewCookie);
+    const manyaWs2 = await wsClient(manya.cookie);
+    rajWs2.send({ type: 'e2e-send', to: 'manya', clientId: 'e2e1', envelope });
+    const e2eMsg = await manyaWs2.waitFor('message', 3000, m => m.kind === 'e2e');
+    check('e2e ciphertext relayed, server stores envelope only', e2eMsg.text === envelope);
+    rajWs2.ws.close(); manyaWs2.ws.close();
+    const e2eJs = await (await fetch(BASE + '/e2e.js')).text();
+    check('e2e client: WebCrypto AES-GCM + HKDF, flag-gated',
+      e2eJs.includes('AES-GCM') && e2eJs.includes('HKDF') && appJs.includes("localStorage.getItem('zr9k-e2e') === '1'"));
+
     // v20: typing clears on disconnect (no stuck 'is typing')
     prakharWs.send({ type: 'typing', to: 'raj', typing: true });
     await rajWs.waitFor('typing', 3000, m => m.from === 'prakhar' && m.typing === true);
