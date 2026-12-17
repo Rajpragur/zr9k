@@ -184,6 +184,7 @@ async function sendPush(subscription, payload, vapid, opts = {}) {
         method: 'POST',
         headers,
         body,
+        redirect: 'error', // never follow push endpoint redirects (SSRF)
         signal: AbortSignal.timeout(opts.timeoutMs || 10000),
       });
       let text = '';

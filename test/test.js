@@ -18,7 +18,7 @@ const env = { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DB_PATH: db
   SESSION_SECRET: 'test-secret-test-secret-123456',
   RAJ_PASSWORD_HASH: hash('raj-test-pw'), PRAKHAR_PASSWORD_HASH: hash('prakhar-test-pw'),
   MANYA_PASSWORD_HASH: hash('manya-test-pw'), GIPHY_API_KEY: '',
-  FRONTEND_ORIGIN: 'https://zr9k.in', COOKIE_DOMAIN: '.zr9k.in', COOKIE_SAMESITE: 'Lax' };
+  E2E_ENABLED: '1', FRONTEND_ORIGIN: 'https://zr9k.in', COOKIE_DOMAIN: '.zr9k.in', COOKIE_SAMESITE: 'Lax' };
 delete env.GIPHY_API_KEY;
 const pushLib = require('../push');
 const testVapid = pushLib.generateVapidKeys();
@@ -599,7 +599,7 @@ function wsClient(cookie) {
       pushKeyRes.status === 200 && pushKey.enabled === true &&
       pushKey.key === testVapid.publicKey &&
       (await fetch(BASE + '/api/push/key')).status === 401);
-    const fakeSub = { endpoint: 'https://push.example.net/sub/manya-1',
+    const fakeSub = { endpoint: 'https://web.push.apple.com/sub/manya-1',
       keys: { p256dh: rfcSub.keys.p256dh, auth: rfcSub.keys.auth } };
     const subRes = await fetch(BASE + '/api/push/subscribe', { method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: manya.cookie },

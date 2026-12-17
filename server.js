@@ -59,10 +59,12 @@ function hashPassword(password) {
   return `scrypt:${salt.toString('hex')}:${crypto.scryptSync(password, salt, 32).toString('hex')}`;
 }
 function verifyAgainstHash(stored, password) {
+  if (typeof password !== 'string' || password.length > 512) return false;
   const parts = String(stored || '').split(':');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  if (!/^[0-9a-f]+$/i.test(parts[1]) || !/^[0-9a-f]+$/i.test(parts[2])) return false;
   const expected = Buffer.from(parts[2], 'hex');
-  if (!expected.length) return false;
+  if (!expected.length || expected.length > 64) return false;
   const actual = crypto.scryptSync(password, Buffer.from(parts[1], 'hex'), expected.length);
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 }
@@ -159,7 +161,16 @@ try {
 const insertMsg = db.prepare('INSERT INTO messages(sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
 const msgByClientStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by,deleted_at
   FROM messages WHERE sender=? AND client_id=? ORDER BY id ASC LIMIT 1`);
-const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 200`);
+const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) AND id < ? ORDER BY id DESC LIMIT ?`);
+db.exec(`CREATE TABLE IF NOT EXISTS device_keys(
+  user TEXT NOT NULL, device_id TEXT NOT NULL, alg TEXT NOT NULL,
+  public_jwk TEXT NOT NULL, fingerprint TEXT NOT NULL,
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY(user, device_id))`);
+const deviceKeyUpsert = db.prepare(`INSERT INTO device_keys(user,device_id,alg,public_jwk,fingerprint,created_at,updated_at)
+  VALUES(?,?,?,?,?,?,?) ON CONFLICT(user,device_id) DO UPDATE SET alg=excluded.alg,
+  public_jwk=excluded.public_jwk, fingerprint=excluded.fingerprint, updated_at=excluded.updated_at`);
+const deviceKeysStmt = db.prepare('SELECT device_id,alg,public_jwk,fingerprint,updated_at FROM device_keys WHERE user=? ORDER BY updated_at DESC LIMIT 10');
 const pinnedStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND pinned_at IS NOT NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY pinned_at ASC`);
 const msgByIdStmt = db.prepare('SELECT id,sender,recipient,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by,deleted_at FROM messages WHERE id=?');
 const pinStmt = db.prepare('UPDATE messages SET pinned_at=?, pinned_by=? WHERE id=? AND deleted_at IS NULL');
@@ -279,6 +290,7 @@ function sendPushTo(user, payload, opts = {}) {
   }
 }
 function pushPreview(kind, text) {
+  if (kind === 'e2e') return 'New message';
   if (kind === 'image') return text || 'Photo';
   if (kind === 'video') return text || 'Video';
   if (kind === 'gif') return 'GIF';
@@ -358,6 +370,14 @@ function handleWsMessage(user, msg, socket) {
     const to = String(msg.to || ''), text = String(msg.text || '').slice(0, 4000).trim();
     if (!USERS[user].peers.includes(to) || !text) return;
     deliverMessage(user, to, msg.clientId, text, (msg.kind === 'gif' && isGifUrl(text)) ? 'gif' : 'text', null, msg.replyTo ?? msg.reply_to);
+  } else if (msg.type === 'e2e-send') {
+    // Feature-flagged E2E: server stores/forwards ciphertext envelope only.
+    if (process.env.E2E_ENABLED !== '1') return;
+    const to = String(msg.to || '');
+    const envelope = typeof msg.envelope === 'string' ? msg.envelope : JSON.stringify(msg.envelope || {});
+    if (!USERS[user].peers.includes(to) || envelope.length < 20 || envelope.length > 32768) return;
+    try { const e = JSON.parse(envelope); if (e.v !== 1 || !e.iv || !e.ct || !e.keys) return; } catch { return; }
+    deliverMessage(user, to, msg.clientId, envelope, 'e2e', null, null);
   } else if (msg.type === 'pin') {
     const row = msgByIdStmt.get(Number(msg.id || 0));
     if (!row || row.deleted_at) return;
@@ -388,7 +408,7 @@ function handleWsMessage(user, msg, socket) {
     const peer = String(msg.peer || ''), upTo = Number(msg.upToId || 0);
     if (!USERS[user].peers.includes(peer) || !upTo) return;
     markSeenStmt.run(Date.now(), peer, user, upTo);
-    sendTo(peer, { type: 'seen', by: user, upToId: upTo });
+    sendTo(peer, { type: 'seen', by: user, peer: user, upToId: upTo });
   } else if (msg.type === 'call') {
     const to = String(msg.to || '');
     if (!USERS[user].peers.includes(to)) return;
@@ -411,23 +431,27 @@ function handleWsMessage(user, msg, socket) {
 }
 function attachWs(socket, user, head, jti) {
   socket._jti = jti || null;
+  socket._sessionVersion = sessionVersion(user);
   if (!clients.has(user)) clients.set(user, new Set());
   socket._lastActivity = Date.now();
   clients.get(user).add(socket);
   socket.setNoDelay(true);
   let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
-  let fragments = [];
+  let fragments = [], fragmentBytes = 0;
   const cleanup = () => { clients.get(user)?.delete(socket); clearTypingFrom(user); broadcastPresence(); };
   socket.on('close', cleanup); socket.on('error', cleanup);
   socket.on('data', chunk => {
     socket._lastActivity = Date.now();
     buf = Buffer.concat([buf, chunk]);
     if (buf.length > 1024 * 1024) { socket.destroy(); return; }
+    if (socket._sessionVersion !== sessionVersion(user)) { socket.destroy(); return; }
     while (true) {
       if (buf.length < 2) return;
       const fin = (buf[0] & 0x80) !== 0, opcode = buf[0] & 0x0f;
       const masked = (buf[1] & 0x80) !== 0;
+      if ((buf[0] & 0x70) !== 0 || !masked || ![0,1,8,9,10].includes(opcode)) { socket.destroy(); return; }
       let len = buf[1] & 0x7f, off = 2;
+      if (opcode >= 8 && (!fin || len > 125)) { socket.destroy(); return; }
       if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
       else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
       const maskLen = masked ? 4 : 0;
@@ -437,9 +461,15 @@ function attachWs(socket, user, head, jti) {
       buf = buf.subarray(off + maskLen + len);
       if (opcode === 8) { socket.end(); return; }
       if (opcode === 9) { socket.write(Buffer.from([0x8a, 0])); continue; }
+      if (opcode === 10) continue; // pong
       if (opcode === 1 || opcode === 0) {
+        if (opcode === 1 && fragments.length) { socket.destroy(); return; }
+        if (opcode === 0 && !fragments.length) { socket.destroy(); return; }
+        fragmentBytes += payload.length;
+        if (fragmentBytes > 256 * 1024) { socket.destroy(); return; }
         fragments.push(payload);
-        if (fin) { try { handleWsMessage(user, JSON.parse(Buffer.concat(fragments).toString()), socket); } catch {} fragments = []; }
+        if (fin) { const raw = Buffer.concat(fragments); fragments = []; fragmentBytes = 0;
+          try { handleWsMessage(user, JSON.parse(raw.toString()), socket); } catch {} }
       }
     }
   });
@@ -475,6 +505,8 @@ function handleUpload(req, res, url) {
     size += chunk.length;
     if (size > max && !aborted) { aborted = true; out.destroy(); fs.rm(filePath, { force: true }, () => {}); json(res, 413, { error: 'File too large' }); req.destroy(); }
   });
+  req.on('error', () => { aborted = true; out.destroy(); fs.rm(filePath, { force: true }, () => {}); });
+  out.on('error', () => { if (!aborted) { aborted = true; json(res, 500, { error: 'Upload failed' }); } });
   req.pipe(out);
   out.on('finish', () => {
     if (aborted) return;
@@ -485,7 +517,6 @@ function handleUpload(req, res, url) {
     if (msg.deduped && msg.media_id !== mediaId) fs.rm(filePath, { force: true }, () => {});
     json(res, 200, { ok: true, message: msg });
   });
-  out.on('error', () => { if (!aborted) json(res, 500, { error: 'Upload failed' }); });
 }
 function handleMedia(req, res, mediaId) {
   const user = parseSession(req);
@@ -500,55 +531,117 @@ function handleMedia(req, res, mediaId) {
   const headers = { 'Content-Type': row.mime, 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400',
     'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="${row.filename || 'media'}"` };
   const range = req.headers.range;
+  const pipeFile = opts => { const st = fs.createReadStream(filePath, opts);
+    st.on('error', () => { if (!res.headersSent) json(res, 500, { error: 'media error' }); else res.destroy(); });
+    st.pipe(res); };
   if (range) {
-    const m = range.match(/bytes=(\d*)-(\d*)/);
-    let start = m[1] ? Number(m[1]) : 0, end = m[2] ? Number(m[2]) : stat.size - 1;
-    if (start > end || start >= stat.size) { res.writeHead(416); return res.end(); }
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (!m || (!m[1] && !m[2])) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); return res.end(); }
+    let start, end;
+    if (!m[1]) { // suffix range: last N bytes
+      const suffix = Number(m[2]);
+      if (!suffix) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); return res.end(); }
+      start = Math.max(0, stat.size - suffix); end = stat.size - 1;
+    } else {
+      start = Number(m[1]); end = m[2] ? Number(m[2]) : stat.size - 1;
+    }
+    if (start > end || start >= stat.size) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); return res.end(); }
     end = Math.min(end, stat.size - 1);
     res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': end - start + 1 });
-    fs.createReadStream(filePath, { start, end }).pipe(res);
+    pipeFile({ start, end });
   } else {
     res.writeHead(200, { ...headers, 'Content-Length': stat.size });
-    fs.createReadStream(filePath).pipe(res);
+    pipeFile({});
   }
 }
 
 // ---------- link preview (SSRF-safe) ----------
-function isPrivateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+function ipv4Private(a,b,c){
+  return a===0||a===10||a===127||(a===100&&b>=64&&b<=127)||(a===169&&b===254)||
+    (a===172&&b>=16&&b<=31)||(a===192&&b===0&&c===0)||(a===192&&b===0&&c===2)||
+    (a===192&&b===88&&c===99)||(a===192&&b===168)||(a===198&&b>=18&&b<=19)||
+    (a===198&&b===51&&c===100)||(a===203&&b===0&&c===113)||a>=224;
+}
+function expandIpv6(ip){
+  let v=ip.toLowerCase().split('%')[0];
+  const mapped=v.match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if(mapped) return {mapped:mapped[1]};
+  if(v.includes('.')){ // ::ffff:7f00:1 style handled below; dotted tail convert
+    const tail=v.slice(v.lastIndexOf(':')+1);
+    if(net.isIPv4(tail)){ const o=tail.split('.').map(Number);
+      v=v.slice(0,v.lastIndexOf(':')+1)+((o[0]<<8)|o[1]).toString(16)+':'+((o[2]<<8)|o[3]).toString(16); }
   }
-  const v = ip.toLowerCase();
-  return v === '::1' || v === '::' || /^fe[89ab]/.test(v) || v.startsWith('fc') || v.startsWith('fd') ||
-    v.startsWith('::ffff:127.') || v.startsWith('::ffff:10.') || v.startsWith('::ffff:192.168.');
+  const [l,r]=v.split('::');
+  let parts;
+  if(r===undefined) parts=v.split(':');
+  else { const L=l?l.split(':'):[], R=r?r.split(':'):[];
+    parts=[...L,...Array(Math.max(0,8-L.length-R.length)).fill('0'),...R]; }
+  if(parts.length!==8||parts.some(x=>!/^[0-9a-f]{1,4}$/.test(x))) return null;
+  return {groups:parts.map(x=>parseInt(x,16))};
 }
-async function assertPublicUrl(u) {
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) { const [a,b,c]=ip.split('.').map(Number); return ipv4Private(a,b,c); }
+  if (!net.isIPv6(ip)) return true; // fail closed
+  const ex=expandIpv6(ip); if(!ex) return true;
+  if(ex.mapped){ const [a,b,c]=ex.mapped.split('.').map(Number); return ipv4Private(a,b,c); }
+  const g=ex.groups;
+  if(g.every(x=>x===0)) return true; // ::
+  if(g.slice(0,7).every(x=>x===0)&&g[7]===1) return true; // ::1
+  if(g[0]===0xffff||(g.slice(0,5).every(x=>x===0)&&g[5]===0xffff)) // mapped hex form
+    return ipv4Private(g[6]>>8,g[6]&255,g[7]>>8);
+  if((g[0]&0xfe00)===0xfc00) return true; // fc00::/7 unique local
+  if((g[0]&0xffc0)===0xfe80) return true; // fe80::/10 link local
+  if((g[0]&0xff00)===0xff00) return true; // multicast
+  if(g[0]===0x2001&&g[1]===0x0db8) return true; // documentation
+  if(g[0]===0x0100&&g[1]===0&&g[2]===0&&g[3]===0) return true; // discard 100::/64 approx
+  if(g[0]===0x2001&&g[1]===0) return true; // Teredo 2001::/32
+  if(g[0]===0x2002) return true; // 6to4
+  if(g[0]===0x0064&&g[1]===0xff9b) return true; // NAT64
+  return false;
+}
+async function resolvePublic(u) {
   if (!['http:', 'https:'].includes(u.protocol)) throw new Error('blocked protocol');
-  const host = u.hostname.toLowerCase();
+  if (u.username || u.password) throw new Error('blocked credentials');
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g,'');
   if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) throw new Error('blocked host');
-  if (net.isIP(host)) { if (isPrivateIp(host)) throw new Error('blocked private IP'); return; }
-  const addrs = await dns.lookup(host, { all: true });
+  if (net.isIP(host)) { if (isPrivateIp(host)) throw new Error('blocked private IP'); return [{address:host,family:net.isIP(host)}]; }
+  const addrs = await dns.lookup(host, { all: true, verbatim: true });
   if (!addrs.length || addrs.some(a => isPrivateIp(a.address))) throw new Error('blocked private IP');
+  return addrs;
 }
+async function assertPublicUrl(u) { await resolvePublic(u); }
 function fetchCapped(u, redirects = 0) {
+  // DNS-rebinding safe: resolve+validate, then connect to the pinned IP.
+  // Host header + TLS SNI/cert verification still use original hostname.
   return new Promise(async (resolve, reject) => {
-    try { await assertPublicUrl(u); } catch (e) { return reject(e); }
+    let addrs;
+    try { addrs = await resolvePublic(u); } catch (e) { return reject(e); }
     const lib = u.protocol === 'https:' ? https : http;
-    const req = lib.get(u, { headers: { 'User-Agent': 'RajChatLinkPreview/1.0', Accept: 'text/html' }, timeout: 5000 }, resp => {
+    const pinned = addrs[0];
+    const isHttps = u.protocol === 'https:';
+    const req = lib.request({
+      protocol: u.protocol, hostname: pinned.address, family: pinned.family,
+      port: u.port || (isHttps ? 443 : 80),
+      path: u.pathname + u.search, method: 'GET', timeout: 5000,
+      headers: { 'User-Agent': 'RajChatLinkPreview/1.0', Accept: 'text/html', Host: u.host },
+      ...(isHttps && !net.isIP(u.hostname) ? { servername: u.hostname } : {}),
+    }, resp => {
       if ([301, 302, 303, 307, 308].includes(resp.statusCode) && resp.headers.location) {
         resp.resume();
         if (redirects >= 3) return reject(new Error('too many redirects'));
-        return resolve(fetchCapped(new URL(resp.headers.location, u), redirects + 1));
+        let next; try { next = new URL(resp.headers.location, u); }
+        catch { return reject(new Error('blocked redirect')); }
+        return resolve(fetchCapped(next, redirects + 1));
       }
       if (!String(resp.headers['content-type'] || '').includes('text/html')) { resp.resume(); return reject(new Error('not html')); }
-      let data = '', size = 0;
-      resp.on('data', c => { size += c.length; if (size > 512 * 1024) { req.destroy(); resolve(data); } else data += c; });
-      resp.on('end', () => resolve(data));
+      let data = '', size = 0, done=false;
+      resp.on('data', c => { size += c.length; if (size > 512 * 1024) { if(!done){done=true; req.destroy(); resolve(data);} } else data += c; });
+      resp.on('end', () => { if(!done){done=true; resolve(data);} });
+      resp.on('error', e => { if(!done){done=true; reject(e);} });
     });
     req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
     req.on('error', reject);
+    req.end();
   });
 }
 const previewCache = new Map();
@@ -648,6 +741,7 @@ async function handleChangePassword(req, res) {
   // fresh cookie at the new version and keeps its socket (same jti).
   for (const sock of clients.get(user) || [])
     if (sock._jti !== sess.jti) sock.destroy();
+    else sock._sessionVersion = sessionVersion(user); // kept session, new version
   console.log(`password changed for ${user}; other sessions revoked`);
   return json(res, 200, { ok: true },
     { 'Set-Cookie': `session=${signSession(user)}; ${cookieAttrs(30 * 86400)}` });
@@ -661,8 +755,12 @@ function json(res, code, obj, headers = {}) {
 }
 function readBody(req) {
   return new Promise(resolve => {
-    let d = ''; req.on('data', c => { d += c; if (d.length > 1e5) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(d || '{}')); } catch { resolve({}); } });
+    let d = '', done = false;
+    const finish = () => { if (done) return; done = true;
+      try { const v = JSON.parse(d || '{}'); resolve(v && typeof v === 'object' ? v : {}); }
+      catch { resolve({}); } };
+    req.on('data', c => { d += c; if (d.length > 1e5) { d = ''; req.destroy(); finish(); } });
+    req.on('end', finish); req.on('error', finish); req.on('aborted', finish);
   });
 }
 function iceServers() {
@@ -695,7 +793,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 401, { error: 'Wrong user or password' });
       }
       attemptBuckets.delete(loginKey);
-      return json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers() },
+      return json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers(), e2eEnabled: process.env.E2E_ENABLED === '1' },
         { 'Set-Cookie': `session=${signSession(u)}; ${cookieAttrs(30 * 86400)}` });
     }
     if (url.pathname === '/api/change-password' && req.method === 'POST') return handleChangePassword(req, res);
@@ -703,17 +801,22 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true }, { 'Set-Cookie': `session=; ${cookieAttrs(0)}` });
     if (url.pathname === '/api/me') {
       const u = parseSession(req);
-      return u ? json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers(),
+      return u ? json(res, 200, { user: u, name: USERS[u].name, peers: USERS[u].peers, iceServers: iceServers(), e2eEnabled: process.env.E2E_ENABLED === '1',
         peerNames: Object.fromEntries(USERS[u].peers.map(p => [p, USERS[p].name])) }) : json(res, 401, { error: 'not logged in' });
     }
     if (url.pathname === '/api/history') {
       const u = parseSession(req), peer = url.searchParams.get('peer') || '';
       if (!u || !USERS[u].peers.includes(peer)) return json(res, 401, { error: 'unauthorized' });
-      const messages = historyStmt.all(u, peer, peer, u).reverse();
-      const pinned = pinnedStmt.all(u, peer, peer, u);
+      const before = Number(url.searchParams.get('before') || 0) || Number.MAX_SAFE_INTEGER;
+      const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') || 100) || 100));
+      const rows = historyStmt.all(u, peer, peer, u, before, limit + 1);
+      const hasMore = rows.length > limit;
+      const messages = rows.slice(0, limit).reverse();
+      const pinned = before === Number.MAX_SAFE_INTEGER ? pinnedStmt.all(u, peer, peer, u) : [];
       for (const m of [...messages, ...pinned])
         m.reply_quote = m.reply_to ? validReplyQuote(u, peer, m.reply_to) : null;
-      return json(res, 200, { messages, pinned });
+      return json(res, 200, { messages, pinned, hasMore,
+        nextBefore: messages.length ? messages[0].id : null });
     }
     if (url.pathname === '/api/upload' && req.method === 'POST') return handleUpload(req, res, url);
     if (url.pathname.startsWith('/api/media/')) return handleMedia(req, res, url.pathname.slice(11));
@@ -728,6 +831,31 @@ const server = http.createServer(async (req, res) => {
       try { return json(res, 200, { gifs: await giphy(url.pathname.endsWith('search') ? 'search' : 'trending', String(url.searchParams.get('q') || '').slice(0, 80)) }); }
       catch (e) { return json(res, e.code || 502, { error: e.message }); }
     }
+    if (url.pathname === '/api/e2e/keys' && req.method === 'POST') {
+      const u = parseSession(req);
+      if (!u) return json(res, 401, { error: 'unauthorized' });
+      if (process.env.E2E_ENABLED !== '1') return json(res, 503, { error: 'e2e not enabled' });
+      const body = await readBody(req);
+      const deviceId = String(body.deviceId || '').slice(0, 64);
+      const alg = String(body.alg || '');
+      const jwk = body.publicJwk;
+      if (!/^[A-Za-z0-9_-]{8,64}$/.test(deviceId) || !['X25519','ECDH-P256'].includes(alg) ||
+          !jwk || typeof jwk !== 'object' || jwk.d) return json(res, 400, { error: 'invalid device key' });
+      const jwkStr = JSON.stringify(jwk);
+      if (jwkStr.length > 2000) return json(res, 400, { error: 'invalid device key' });
+      const fingerprint = crypto.createHash('sha256').update(alg + ':' + jwkStr).digest('hex').slice(0, 32);
+      const now = Date.now();
+      deviceKeyUpsert.run(u, deviceId, alg, jwkStr, fingerprint, now, now);
+      return json(res, 200, { ok: true, fingerprint });
+    }
+    if (url.pathname === '/api/e2e/keys') {
+      const u = parseSession(req), peer = url.searchParams.get('peer') || u;
+      if (!u || (peer !== u && !USERS[u].peers.includes(peer))) return json(res, 401, { error: 'unauthorized' });
+      if (process.env.E2E_ENABLED !== '1') return json(res, 200, { enabled: false, keys: [] });
+      const keys = deviceKeysStmt.all(peer).map(r => ({ deviceId: r.device_id, alg: r.alg,
+        publicJwk: JSON.parse(r.public_jwk), fingerprint: r.fingerprint, updated_at: r.updated_at }));
+      return json(res, 200, { enabled: true, keys });
+    }
     if (url.pathname === '/api/push/key') {
       if (!parseSession(req)) return json(res, 401, { error: 'unauthorized' });
       return json(res, 200, { enabled: pushEnabled, key: pushEnabled ? VAPID.publicKey : null });
@@ -741,8 +869,13 @@ const server = http.createServer(async (req, res) => {
       const p256dh = String(body.keys?.p256dh || ''), auth = String(body.keys?.auth || '');
       let ok = false;
       try { const eu = new URL(endpoint);
-        ok = eu.protocol === 'https:' && eu.hostname !== 'localhost' &&
-             !(net.isIP(eu.hostname) && isPrivateIp(eu.hostname)) &&
+        const host = eu.hostname.toLowerCase();
+        const pushHost = host === 'web.push.apple.com' || host.endsWith('.push.apple.com') ||
+          host === 'fcm.googleapis.com' || host.endsWith('.googleapis.com') ||
+          host.endsWith('.push.services.mozilla.com') || host === 'updates.push.services.mozilla.com' ||
+          host.endsWith('.notify.windows.com') || host.endsWith('.push.microsoft.com');
+        ok = eu.protocol === 'https:' && !eu.username && !eu.password &&
+             (!eu.port || eu.port === '443') && pushHost &&
              Buffer.from(p256dh, 'base64url').length === 65 &&
              Buffer.from(auth, 'base64url').length >= 16;
       } catch {}
@@ -765,7 +898,9 @@ const server = http.createServer(async (req, res) => {
       { res.writeHead(404); return res.end('not found'); }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream',
       'Cache-Control': file === 'index.html' ? 'no-cache' : 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
-    fs.createReadStream(full).pipe(res);
+    const st = fs.createReadStream(full);
+    st.on('error', () => { if (!res.headersSent) { res.writeHead(500); res.end(); } else res.destroy(); });
+    st.pipe(res);
   } catch (e) { json(res, 500, { error: 'server error' }); }
 });
 server.on('upgrade', (req, socket, head) => {
