@@ -4,7 +4,7 @@ Ultra-low-latency WebSocket chat for exactly 3 people. Raj sees **Prakhar** and 
 
 ## Features
 
-- **Text** — optimistic UI, typing indicator, seen receipts, presence, unread badges, auto-reconnect.
+- **Text** — optimistic UI, typing indicator, seen receipts, presence, unread badges, auto-reconnect. **Offline outbox**: pending text/GIF sends persist in localStorage, retry with the same `clientId` (8s→60s backoff) until acked, survive reload; server dedupes on `(sender, client_id)` unique index so a lost ack never double-delivers or re-pushes. Sync-on-reconnect reloads active history. Media uploads are idempotent server-side too (duplicate file dropped). E2E design (not yet built): [E2E_DESIGN.md](E2E_DESIGN.md).
 - **Photos & videos** — attach button, paste, or drag-drop. Photos/GIFs ≤15MB (jpg/png/webp/gif/heic), videos ≤100MB (mp4/webm/mov). Upload progress bar, instant placeholder, inline rendering, tap photo for fullscreen, video range-streaming (seek works). Files stored in `data/uploads/`, served **only** to the two people in that conversation.
 - **GIFs (Discord-style)** — GIF button opens picker: trending + search via GIPHY, tap to send. Needs free `GIPHY_API_KEY` (below). Without a key the picker shows a setup message; pasting/dropping GIF files and sending GIF links still works and animates inline.
 - **Link embeds** — paste a link, get a rich preview card (title, description, image, domain). YouTube links embed an inline player. Instagram/X and everything else get a preview card + open link. Previews fetched server-side with SSRF protection (private IPs/localhost/metadata endpoints blocked, redirects re-validated, 5s timeout, 512KB cap, 1h cache). All rendered text is escaped — no HTML injection.

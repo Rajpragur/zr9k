@@ -189,6 +189,33 @@ function wsClient(cookie) {
       { headers: { Cookie: prakhar.cookie } });
     check('prakhar history access to manya blocked', forbidden.status === 401);
 
+    // --- idempotent resend (offline outbox retry after lost ack) ---
+    const manyaBefore = manyaWs.msgs.filter(m => m.type === 'message').length;
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'c1', text: 'hello manya' });
+    const dupAck = await rajWs.waitFor('ack', 3000, m => m.clientId === 'c1' && m.deduped);
+    check('resend same clientId: deduped ack, original id', dupAck.id === delivered.id);
+    await wait(300);
+    check('resend same clientId: not re-delivered to recipient',
+      manyaWs.msgs.filter(m => m.type === 'message').length === manyaBefore);
+    const histDup = await (await fetch(BASE + '/api/history?peer=manya',
+      { headers: { Cookie: raj.cookie } })).json();
+    check('resend same clientId: no duplicate row in history',
+      histDup.messages.filter(m => m.client_id === 'c1').length === 1);
+    // Same clientId, different sender is a different message.
+    manyaWs.send({ type: 'send', to: 'raj', clientId: 'c1', text: 'same id other sender' });
+    const otherSender = await rajWs.waitFor('message', 3000, m => m.text === 'same id other sender');
+    check('clientId scoped per sender', otherSender.clientId === 'c1' && otherSender.id !== delivered.id);
+    // Client outbox wiring (static checks, same style as UI checks below).
+    const appSrc = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    check('outbox: persisted per user in localStorage',
+      appSrc.includes("'zr9k-outbox-'") && appSrc.includes('outboxAdd('));
+    check('outbox: flush on reconnect + ack removes + retry same clientId',
+      appSrc.includes('outboxFlush(); // resend unacked') &&
+      appSrc.includes('outboxRemove(String(m.clientId))') &&
+      appSrc.includes('crypto.randomUUID'));
+    check('sync-on-reconnect reloads active history',
+      appSrc.includes('if (active) loadHistory(active);')); 
+
     // --- media upload: raj -> manya photo, isolation for prakhar ---
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
     const up = await fetch(BASE + '/api/upload?to=manya&clientId=up1', { method: 'POST',
@@ -445,9 +472,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=25 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v25'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=25') && html.includes('/app.js?v=25') && html.includes('/config.js?v=25'));
+    check('cache bust: SW version + asset ?v=26 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v26'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=26') && html.includes('/app.js?v=26') && html.includes('/config.js?v=26'));
     check('v24 composer cut: standalone height exactly 100%/100dvh, NO safe-area-top added to any height (v22/v23 overshot ~59px, composer/footer sliver)',
       css.includes('@media(display-mode:standalone)') &&
       css.includes('body,#login,#app{height:100%;height:100dvh}') &&

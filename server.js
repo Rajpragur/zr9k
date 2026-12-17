@@ -147,7 +147,18 @@ function sessionVersion(user) { return credGetStmt.get(user)?.session_version ||
 const cols = db.prepare('PRAGMA table_info(messages)').all().map(r => r.name);
 for (const [c, def] of [['kind', "TEXT NOT NULL DEFAULT 'text'"], ['media_id', 'TEXT'], ['mime', 'TEXT'], ['filename', 'TEXT'], ['size', 'INTEGER'], ['reply_to', 'INTEGER'], ['pinned_at', 'INTEGER'], ['pinned_by', 'TEXT'], ['deleted_at', 'INTEGER']])
   if (!cols.includes(c)) db.exec(`ALTER TABLE messages ADD COLUMN ${c} ${def}`);
+// Idempotent send: (sender, client_id) is the dedupe key for client
+// outbox retries. Unique partial index enforces it in SQLite; if legacy
+// duplicate rows already exist the index cannot be built — boot must
+// not fail, so warn and rely on the check-then-insert in deliverMessage
+// (safe: single Node process, synchronous SQLite).
+try {
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_msg_client
+    ON messages(sender, client_id) WHERE client_id IS NOT NULL AND client_id <> ''`);
+} catch (e) { console.warn('WARN: unique client_id index not built (legacy duplicates?):', e.message); }
 const insertMsg = db.prepare('INSERT INTO messages(sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+const msgByClientStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by,deleted_at
+  FROM messages WHERE sender=? AND client_id=? ORDER BY id ASC LIMIT 1`);
 const historyStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY id DESC LIMIT 200`);
 const pinnedStmt = db.prepare(`SELECT id,sender,recipient,client_id,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by FROM messages WHERE deleted_at IS NULL AND pinned_at IS NOT NULL AND ((sender=? AND recipient=?) OR (sender=? AND recipient=?)) ORDER BY pinned_at ASC`);
 const msgByIdStmt = db.prepare('SELECT id,sender,recipient,text,kind,media_id,mime,filename,size,created_at,seen_at,reply_to,pinned_at,pinned_by,deleted_at FROM messages WHERE id=?');
@@ -275,10 +286,40 @@ function pushPreview(kind, text) {
 }
 function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
   const now = Date.now();
+  const cid = String(clientId || '').slice(0, 128);
+  // Idempotent retry: same (sender, client_id) already committed (ack was
+  // lost, client resent from its outbox). Ack the sender with the original
+  // row only — never re-deliver, re-push, or resurrect a deleted message.
+  if (cid) {
+    const existing = msgByClientStmt.get(sender, cid);
+    if (existing) {
+      const out = { type: 'ack', id: existing.id, from: sender, sender,
+        to: existing.recipient, recipient: existing.recipient,
+        clientId: cid, client_id: cid, text: existing.deleted_at ? '' : existing.text,
+        kind: existing.kind, media_id: existing.media_id, mime: existing.mime,
+        filename: existing.filename, size: existing.size,
+        created_at: existing.created_at, seen_at: existing.seen_at,
+        pinned_at: existing.pinned_at, pinned_by: existing.pinned_by,
+        reply_to: existing.reply_to,
+        reply_quote: validReplyQuote(sender, existing.recipient, existing.reply_to),
+        deduped: true, deleted: !!existing.deleted_at,
+        conflict: existing.recipient !== to };
+      sendTo(sender, out);
+      return out;
+    }
+  }
   const quote = validReplyQuote(sender, to, replyTo);
-  const info = insertMsg.run(sender, to, String(clientId || ''), text, kind,
-    media?.id || null, media?.mime || null, media?.filename || null, media?.size || null, now,
-    quote ? quote.id : null);
+  let info;
+  try {
+    info = insertMsg.run(sender, to, cid, text, kind,
+      media?.id || null, media?.mime || null, media?.filename || null, media?.size || null, now,
+      quote ? quote.id : null);
+  } catch (e) {
+    // Unique-index race backstop: treat as the dedupe path above.
+    if (cid && /UNIQUE/i.test(e.message)) return deliverMessage(sender, to, cid, text, kind, media, replyTo);
+    throw e;
+  }
+  clientId = cid;
   const out = { type: 'message', id: Number(info.lastInsertRowid), from: sender, sender, to, recipient: to,
     clientId, client_id: clientId, text, kind, media_id: media?.id || null, mime: media?.mime || null,
     filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null, pinned_at: null, pinned_by: null,
@@ -440,6 +481,8 @@ function handleUpload(req, res, url) {
     if (!size) { fs.rm(filePath, { force: true }, () => {}); return json(res, 400, { error: 'Empty file' }); }
     const caption = String(url.searchParams.get('caption') || '').slice(0, 1000);
     const msg = deliverMessage(user, to, url.searchParams.get('clientId') || '', caption, spec.kind, { id: mediaId, mime, filename, size }, url.searchParams.get('replyTo'));
+    // Idempotent upload retry: original row won, drop the duplicate file.
+    if (msg.deduped && msg.media_id !== mediaId) fs.rm(filePath, { force: true }, () => {});
     json(res, 200, { ok: true, message: msg });
   });
   out.on('error', () => { if (!aborted) json(res, 500, { error: 'Upload failed' }); });

@@ -1,0 +1,39 @@
+# Draft: tests on push; backend deploy manual until one-time AWS OIDC/SSM
+# setup in DEPLOY_AUTOMATION.md is done, then trigger deploy on push to main.
+# Frontend deploys via Vercel git integration, not this workflow.
+name: test-and-deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm test
+  deploy-backend:
+    needs: test
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+      - name: SSM deploy with health check + rollback
+        run: |
+          aws ssm send-command \
+            --instance-ids "${{ vars.ZR9K_INSTANCE_ID }}" \
+            --document-name AWS-RunShellScript \
+            --parameters 'commands=[
+              "cd /opt/zr9k && git fetch origin main && git reset --hard origin/main",
+              "systemctl restart zr9k",
+              "sleep 2; curl -fs http://127.0.0.1:8080/healthz || { cd /opt/zr9k && git reset --hard HEAD@{1} && systemctl restart zr9k; exit 1; }"
+            ]'
+          # NOTE: .env and data/ are gitignored/untracked, reset never touches them.

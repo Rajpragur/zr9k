@@ -203,7 +203,7 @@ $('#backBtn').onclick = () => { stopTyping(); $('#app').classList.remove('chat-o
 function renderMessages(peer, messages) {
   const box = $('#messages');
   box.innerHTML = ''; lastDayKey = null; setReveal(0);
-  if (!messages.length) {
+  if (!messages.length && !outboxLoad().some(x => x.to === peer)) {
     const empty = document.createElement('div'); empty.className = 'empty-state';
     empty.innerHTML = '<div class="empty-avatar"></div><div class="empty-name"></div>' +
       '<div class="empty-hint">No messages yet. Say hi 👋</div>';
@@ -214,6 +214,13 @@ function renderMessages(peer, messages) {
   }
   let lastId = 0;
   for (const m of messages) { addBubble(m, m.sender === me); lastId = Math.max(lastId, m.id || 0); }
+  // Pending outbox bubbles (offline/reload) not yet in server history.
+  const known = new Set(messages.map(m => String(m.client_id || m.clientId || '')));
+  for (const item of outboxLoad())
+    if (item.to === peer && !known.has(item.clientId))
+      addBubble({ text: item.text, kind: item.kind, clientId: item.clientId,
+        created_at: item.created_at, reply_to: item.replyTo }, true);
+  refreshOutgoingStatus();
   const last = messages[messages.length - 1];
   if (last) preview[peer] = { text: quoteSnippet(last) || 'Media', ts: last.created_at };
   scrollDown();
@@ -789,7 +796,9 @@ function startPing() {
 function connect() {
   ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
   ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing();
-    ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden })); };
+    ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden }));
+    outboxFlush(); // resend unacked with same clientIds (server dedupes)
+    if (active) loadHistory(active); }; // sync-on-reconnect
   ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear(); hideTyping(); isTyping = false; typingPeer = null;
     // If our session was revoked (password changed elsewhere), /api/me
     // says 401 -> reload to the login screen instead of retrying forever.
@@ -813,7 +822,9 @@ function connect() {
       else { unread[m.from] = (unread[m.from] || 0) + 1; renderTabs(); }
       notify(m);
     } else if (m.type === 'ack') {
+      outboxRemove(String(m.clientId)); // terminal ack: stop retrying
       const row = document.querySelector(`[data-client-id="${CSS.escape(String(m.clientId))}"]`);
+      if (m.deleted) { row?.remove(); refreshOutgoingStatus(); return; }
       msgStore.set(m.id, { ...m, sender: me });
       if (row) { row.dataset.id = m.id; row.dataset.ts = m.created_at;
         if (!m.reply_to) { const q = row.querySelector('.quote'); if (q) q.remove(); }
@@ -846,13 +857,46 @@ function connect() {
     } else if (m.type === 'call') handleCallSignal(m);
   };
 }
-function wsSendWhenReady(payload) {
-  if (ws?.readyState === 1) ws.send(payload);
-  else { const t = setInterval(() => { if (ws?.readyState === 1) { ws.send(payload); clearInterval(t); } }, 200); }
+// --- Offline outbox: at-least-once send + server dedupe ---
+// Pending text/gif sends persist in localStorage (per user) BEFORE the
+// socket send, survive reload/offline, and retry with the SAME clientId
+// until the server acks. Server dedupes on (sender, client_id), so a
+// retry after a lost ack never double-delivers. Media uploads excluded.
+const OUTBOX_MAX = 100;
+const outboxTimers = new Map(); // clientId -> retry timer
+function outboxKey() { return 'zr9k-outbox-' + (me || 'anon'); }
+function outboxLoad() {
+  try { const v = JSON.parse(localStorage.getItem(outboxKey()) || '[]');
+    return Array.isArray(v) ? v.filter(x => x && x.clientId && x.to && x.text) : []; }
+  catch { return []; }
+}
+function outboxSave(items) {
+  try { localStorage.setItem(outboxKey(), JSON.stringify(items.slice(-OUTBOX_MAX))); }
+  catch {} // quota/private mode: send still attempted live, just not durable
+}
+function outboxAdd(item) { const items = outboxLoad(); items.push(item); outboxSave(items); }
+function outboxRemove(clientId) {
+  clearTimeout(outboxTimers.get(clientId)); outboxTimers.delete(clientId);
+  outboxSave(outboxLoad().filter(x => x.clientId !== clientId));
+}
+function outboxFlush() {
+  if (ws?.readyState !== 1) return;
+  for (const item of outboxLoad()) { // oldest first, preserve order
+    ws.send(JSON.stringify({ type: 'send', to: item.to, clientId: item.clientId,
+      text: item.text, kind: item.kind || 'text', replyTo: item.replyTo || null }));
+    if (!sentAt.has(item.clientId)) sentAt.set(item.clientId, performance.now());
+    clearTimeout(outboxTimers.get(item.clientId));
+    const delay = Math.min(8000 * 2 ** Math.min(item.attempts || 0, 3), 60000);
+    outboxTimers.set(item.clientId, setTimeout(() => {
+      const items = outboxLoad(); const it = items.find(x => x.clientId === item.clientId);
+      if (!it) return; it.attempts = (it.attempts || 0) + 1; outboxSave(items); outboxFlush();
+    }, delay));
+  }
 }
 function sendText(text, kind) {
   stopTyping();
-  const clientId = Math.random().toString(36).slice(2) + Date.now();
+  const clientId = crypto.randomUUID ? crypto.randomUUID()
+    : Math.random().toString(36).slice(2) + Date.now();
   const reply = replyTarget, wasAtBottom = nearBottom();
   $('#messages .empty-state, #messages .loading-state')?.remove();
   addBubble({ text, kind: kind || 'text', clientId, created_at: Date.now(),
@@ -862,8 +906,9 @@ function sendText(text, kind) {
   scrollAfterSend(!!reply, wasAtBottom); // reply: stay where you were
   cancelReply();
   sentAt.set(clientId, performance.now());
-  wsSendWhenReady(JSON.stringify({ type: 'send', to: active, clientId, text,
-    kind: kind || 'text', replyTo: reply?.id || null }));
+  outboxAdd({ clientId, to: active, text, kind: kind || 'text',
+    replyTo: reply?.id || null, created_at: Date.now(), attempts: 0 });
+  outboxFlush(); // no-op offline; ws.onopen flushes on reconnect
 }
 const inputEl = $('#input');
 // Composer is a contenteditable div, NOT a textarea/input inside a <form>:
