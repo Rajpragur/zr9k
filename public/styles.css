@@ -221,7 +221,7 @@ button:active{opacity:.55}
 #send{transition:background .15s,color .15s,transform .1s}
 .tab,.icon-btn,#backBtn,#send,#loginBtn,#userPick button{transition:opacity .12s,transform .12s,background .15s}
 #messages{scroll-behavior:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;
-  scrollbar-width:none;padding-bottom:18px}
+  scrollbar-width:none;padding-bottom:8px}
 #messages::-webkit-scrollbar,#tabs::-webkit-scrollbar,#gifGrid::-webkit-scrollbar{display:none}
 .row{touch-action:pan-y}
 .bubble{-webkit-user-select:text;user-select:text}
@@ -326,6 +326,14 @@ header .icon-btn{display:grid;place-items:center;color:var(--fg)}
 .kb-open #composer{padding-top:6px}
 .kb-open #typing{min-height:0;padding-top:0;padding-bottom:0}
 @media(display-mode:standalone){
+  /* v20: iOS standalone 100dvh undershoots the real screen (black gap
+     ~130px below composer, keyboard closed). html/body are height:100%
+     and body is fixed inset:0, so 100% = true screen height here.
+     Browser tab keeps 100dvh (Safari toolbar tracking). kb-open still
+     wins via --app-height (more specific selector below order). */
+  #login,#app{height:100%}
+  #callOverlay,#lightbox{height:100%}
+  .kb-open #login,.kb-open #app{height:var(--app-height,100%)}
   #composer{padding-bottom:max(8px,env(safe-area-inset-bottom))}
   .kb-open #composer{padding-bottom:6px}
 }

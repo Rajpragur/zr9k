@@ -445,9 +445,29 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=19 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v19'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=19') && html.includes('/app.js?v=19') && html.includes('/config.js?v=19'));
+    check('cache bust: SW version + asset ?v=20 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v20'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=20') && html.includes('/app.js?v=20') && html.includes('/config.js?v=20'));
+    check('v20 gap: standalone app height 100% (dvh undershoots iOS PWA), tab keeps dvh',
+      css.includes('@media(display-mode:standalone)') &&
+      css.includes('#login,#app{height:100%}') &&
+      css.includes('.kb-open #login,.kb-open #app{height:var(--app-height,100%)}') &&
+      css.includes('#login,#app{height:100vh;height:100dvh;'));
+    check('v20 gap: messages bottom padding minimal 8px',
+      css.includes('scrollbar-width:none;padding-bottom:8px}'));
+    check('v20 kb pin: stickBottom tracked pre-resize, pin only if stuck, no yank reading history',
+      appJs.includes('let stickBottom = true') &&
+      appJs.includes('stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90') &&
+      appJs.includes('function pinIfStuck()') &&
+      appJs.includes('if (resized) {') && appJs.includes('setTimeout(pinIfStuck, 340)') &&
+      !appJs.includes('el.clientHeight < 260'));
+    check('v20 typing: stop on send/blur/switch/hide/empty, false to original peer',
+      appJs.includes('function stopTyping()') && appJs.includes('typingPeer') &&
+      appJs.includes("inputEl.addEventListener('blur', stopTyping)") &&
+      appJs.includes('if (!composerText().trim()) { stopTyping(); return; }'));
+    check('v20 typing: receiver + server expiry 4s, clear on message/disconnect',
+      appJs.includes('typingHideTimer = setTimeout(hideTyping, 4000)') &&
+      appJs.includes('if (m.from === active) hideTyping()'));
     check('push frontend: banner + permission + subscribe flow + SW handlers',
       html.includes('id="pushBanner"') && html.includes('id="pushBtn"') &&
       appJs.includes('Notification.requestPermission()') &&
@@ -657,7 +677,13 @@ function wsClient(cookie) {
         (await fetch(B2 + '/api/me', { headers: { Cookie: rajNewCookie } })).status === 200 &&
         (await fetch(B2 + '/api/me', { headers: { Cookie: raj.cookie } })).status === 401);
     } finally { server2.kill(); }
-    rajWs.ws.close(); prakharWs.ws.close();
+    // v20: typing clears on disconnect (no stuck 'is typing')
+    prakharWs.send({ type: 'typing', to: 'raj', typing: true });
+    await rajWs.waitFor('typing', 3000, m => m.from === 'prakhar' && m.typing === true);
+    prakharWs.ws.close();
+    check('typing cleared on disconnect',
+      (await rajWs.waitFor('typing', 3000, m => m.from === 'prakhar' && m.typing === false)).typing === false);
+    rajWs.ws.close();
   } finally {
     server.kill();
   }

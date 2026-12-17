@@ -31,6 +31,17 @@ let lastAppH = 0, lastAppOffset = -1, maxAppH = 0;
 // and the composer stranded there after cancel. Cleared on picker return
 // (change/cancel/focus) or when the user focuses an input again.
 let kbSuppressed = false;
+// v20: was the user at the bottom BEFORE the keyboard resized the view?
+// Old code measured distance-to-bottom AFTER the shrink: clientHeight
+// drops ~340px, so distance jumps past the threshold and no pin happened
+// -> last message hidden behind composer, view jumped to older messages.
+// Track stickiness continuously from scroll position instead.
+let stickBottom = true;
+function pinIfStuck() {
+  if (!stickBottom) return;
+  const el = document.querySelector('#messages');
+  if (el) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+}
 function syncAppHeight() {
   const vv = window.visualViewport;
   const h = Math.round(vv ? vv.height : window.innerHeight);
@@ -41,7 +52,7 @@ function syncAppHeight() {
     document.documentElement.classList.toggle('kb-open', !kbSuppressed && maxAppH - h > 140);
     return;
   }
-  const shrank = lastAppH && h < lastAppH - 40;
+  const resized = lastAppH && Math.abs(h - lastAppH) > 40;
   lastAppH = h; lastAppOffset = offset;
   const root = document.documentElement;
   root.style.setProperty('--app-height', h + 'px');
@@ -49,10 +60,8 @@ function syncAppHeight() {
   // Keyboard open: drop home-indicator/status safe-area padding so the
   // composer sits flush above the keyboard accessory bar, header flush top.
   root.classList.toggle('kb-open', !kbSuppressed && maxAppH - h > 140);
-  if (shrank) { // keyboard opening: stay pinned to latest message
-    const el = document.querySelector('#messages');
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 260)
-      requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+  if (resized) { // keyboard opening/closing: pin only if already at bottom
+    pinIfStuck(); setTimeout(pinIfStuck, 60); setTimeout(pinIfStuck, 340);
   }
 }
 syncAppHeight();
@@ -67,6 +76,10 @@ window.addEventListener('orientationchange', () => { maxAppH = 0; lastAppH = 0; 
 // Keyboard animation settles over ~300ms; re-sync through it.
 document.addEventListener('focusin', e => { if (e.target.id !== 'fileInput') kbSuppressed = false; syncAppHeight(); setTimeout(syncAppHeight, 100); setTimeout(syncAppHeight, 320); });
 document.addEventListener('focusout', () => { setTimeout(syncAppHeight, 60); setTimeout(syncAppHeight, 320); });
+document.querySelector('#messages')?.addEventListener('scroll', e => {
+  const el = e.target;
+  stickBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+}, { passive: true });
 // Split deploy runtime config (see public/config.js + DEPLOY.md).
 // Defaults: same-origin API + WebSocket (local dev / all-on-AWS).
 // On qx7m.chat (Vercel) it auto-points at api.qx7m.chat (AWS Mumbai).
@@ -181,11 +194,12 @@ function renderTabs() {
     ha.classList.toggle('is-online', !!online[active]); }
 }
 function openChat(peer, focusMobile) {
+  stopTyping(); hideTyping(); stickBottom = true;
   active = peer; unread[peer] = 0; cancelReply(); closeMsgMenu(); renderTabs(); renderPinned(peer); loadHistory(peer);
   if (focusMobile) $('#app').classList.add('chat-open');
   if (window.innerWidth > 760) focusComposer();
 }
-$('#backBtn').onclick = () => $('#app').classList.remove('chat-open');
+$('#backBtn').onclick = () => { stopTyping(); $('#app').classList.remove('chat-open'); };
 function renderMessages(peer, messages) {
   const box = $('#messages');
   box.innerHTML = ''; lastDayKey = null; setReveal(0);
@@ -776,7 +790,7 @@ function connect() {
   ws = new WebSocket((WS_BASE || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host)) + '/ws');
   ws.onopen = () => { reconnectMs = 500; $('#latencyPill')?.classList.remove('stale'); startPing();
     ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden })); };
-  ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear();
+  ws.onclose = () => { clearInterval(pingTimer); pendingPings.clear(); hideTyping(); isTyping = false; typingPeer = null;
     // If our session was revoked (password changed elsewhere), /api/me
     // says 401 -> reload to the login screen instead of retrying forever.
     // A plain network drop leaves /api/me unreachable/ok, so no reload.
@@ -789,6 +803,7 @@ function connect() {
     const m = JSON.parse(ev.data);
     if (m.type === 'pong') onPong(m); else if (m.type === 'presence') { Object.assign(online, m.online); renderTabs(); }
     else if (m.type === 'message') {
+      if (m.from === active) hideTyping(); // message arrived: no longer typing
       (historyCache[m.from] ||= []).push(m);
       preview[m.from] = { text: quoteSnippet(m) || 'Media', ts: m.created_at };
       if (m.from === active) { const wasNear = nearBottom();
@@ -827,8 +842,7 @@ function connect() {
       const peer = m.sender === me ? m.recipient : m.sender;
       removeMessageLocally(peer, m.id);
     } else if (m.type === 'typing' && m.from === active) {
-      $('#typing').hidden = !m.typing;
-      $('#typing').textContent = `${NAMES[m.from]} is typing…`;
+      if (m.typing) showTyping(m.from); else hideTyping();
     } else if (m.type === 'call') handleCallSignal(m);
   };
 }
@@ -837,6 +851,7 @@ function wsSendWhenReady(payload) {
   else { const t = setInterval(() => { if (ws?.readyState === 1) { ws.send(payload); clearInterval(t); } }, 200); }
 }
 function sendText(text, kind) {
+  stopTyping();
   const clientId = Math.random().toString(36).slice(2) + Date.now();
   const reply = replyTarget, wasAtBottom = nearBottom();
   $('#messages .empty-state, #messages .loading-state')?.remove();
@@ -889,8 +904,8 @@ function focusComposer() {
 function submitComposer() {
   const text = composerText().trim(); if (!text) return;
   inputEl.textContent = ''; syncComposer();
+  stopTyping();
   sendText(text, isGifUrl(text) ? 'gif' : 'text');
-  sendTyping(false);
   focusComposer(); // keep keyboard up for the next message
 }
 $('#send').addEventListener('click', submitComposer);
@@ -937,18 +952,47 @@ inputEl.addEventListener('blur', () => {
   if (!composerText().trim()) { inputEl.textContent = ''; syncComposer(); }
 });
 syncComposer();
-let typingTimer = null, isTyping = false;
-function sendTyping(v) {
-  if (v === isTyping) return; isTyping = v;
-  if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'typing', to: active, typing: v }));
+let typingTimer = null, isTyping = false, typingPeer = null, lastTypingSent = 0;
+// v20 stuck-typing fix: false must go to the peer it was sent to (not
+// whoever is active later), and must fire on send/blur/switch/hide/empty.
+function stopTyping() {
+  clearTimeout(typingTimer); typingTimer = null;
+  if (!isTyping) return; isTyping = false;
+  const to = typingPeer; typingPeer = null;
+  if (to && ws?.readyState === 1) ws.send(JSON.stringify({ type: 'typing', to, typing: false }));
+}
+let typingHideTimer = null;
+function hideTyping() {
+  clearTimeout(typingHideTimer); typingHideTimer = null;
+  const el = $('#typing'); if (el) el.hidden = true;
+  pinIfStuck();
+}
+function showTyping(from) {
+  const el = $('#typing'); if (!el) return;
+  el.hidden = false; el.textContent = `${NAMES[from]} is typing…`;
+  // Receiver-side expiry: even if the false is lost (app killed, socket
+  // drop), the indicator dies on its own. Sender refreshes true while
+  // actively typing, so this never cuts a live indicator.
+  clearTimeout(typingHideTimer);
+  typingHideTimer = setTimeout(hideTyping, 4000);
+  pinIfStuck();
 }
 inputEl.addEventListener('input', () => {
   syncComposer();
-  sendTyping(true); clearTimeout(typingTimer);
-  typingTimer = setTimeout(() => sendTyping(false), 1200);
+  if (!composerText().trim()) { stopTyping(); return; }
+  if (typingPeer && typingPeer !== active) stopTyping();
+  const now = Date.now();
+  if (!isTyping || now - lastTypingSent > 2000) { // refresh true for receiver expiry
+    isTyping = true; typingPeer = active; lastTypingSent = now;
+    if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'typing', to: active, typing: true }));
+  }
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 1200);
 });
+inputEl.addEventListener('blur', stopTyping);
 // ----- photo/video/GIF upload with progress + optimistic placeholder -----
 function uploadFile(file) {
+  stopTyping();
   const isVideo = file.type.startsWith('video/');
   const isGif = file.type === 'image/gif';
   const max = isVideo ? 100 * 1024 * 1024 : 15 * 1024 * 1024;
@@ -1013,6 +1057,7 @@ $('#fileInput').addEventListener('cancel', () => { setField('#fileInput',false);
 // visibility means we're back -- composer must settle at the bottom.
 window.addEventListener('focus', () => { if (kbSuppressed) resetAfterPicker(); });
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') stopTyping();
   if (document.visibilityState === 'visible' && kbSuppressed) resetAfterPicker();
   // Tell the server at once: hidden => push notifications immediately
   // (no waiting out the stale-socket window), visible => reachable.
@@ -1020,6 +1065,7 @@ document.addEventListener('visibilitychange', () => {
     ws.send(JSON.stringify({ type: 'visibility', visible: document.visibilityState === 'visible' }));
 });
 window.addEventListener('pagehide', () => {
+  stopTyping();
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'visibility', visible: false }));
 });
 document.addEventListener('paste', e => {

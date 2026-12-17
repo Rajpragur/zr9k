@@ -2,7 +2,7 @@
 // Bump VERSION on every frontend deploy so phones pick up new CSS/JS:
 // new SW bytes -> install -> skipWaiting -> old caches purged -> clients claimed.
 // index.html also cache-busts assets with ?v=<VERSION number>.
-const VERSION = 'zr9k-v19';
+const VERSION = 'zr9k-v20';
 self.addEventListener('install', e => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil((async () => {
   const keys = await caches.keys();

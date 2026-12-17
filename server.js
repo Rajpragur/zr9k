@@ -201,6 +201,23 @@ function wsSend(socket, obj) {
   socket.write(Buffer.concat([header, data]));
 }
 function sendTo(user, obj) { for (const s of clients.get(user) || []) wsSend(s, obj); }
+// v20 stuck-typing: server owns expiry. typingState: "from>to" -> timer.
+// A true auto-expires to false in 4s unless refreshed; disconnect and
+// message delivery clear it immediately. Client also expires locally.
+const typingState = new Map();
+function setTyping(from, to, typing) {
+  const key = from + '>' + to;
+  clearTimeout(typingState.get(key)); typingState.delete(key);
+  sendTo(to, { type: 'typing', from, typing: !!typing });
+  if (typing) typingState.set(key, setTimeout(() => {
+    typingState.delete(key);
+    sendTo(to, { type: 'typing', from, typing: false });
+  }, 4000));
+}
+function clearTypingFrom(from) {
+  for (const to of USERS[from]?.peers || [])
+    if (typingState.has(from + '>' + to)) setTyping(from, to, false);
+}
 function broadcastPresence() {
   for (const user of Object.keys(USERS)) {
     const online = {};
@@ -266,6 +283,7 @@ function deliverMessage(sender, to, clientId, text, kind, media, replyTo) {
     clientId, client_id: clientId, text, kind, media_id: media?.id || null, mime: media?.mime || null,
     filename: media?.filename || null, size: media?.size || null, created_at: now, seen_at: null, pinned_at: null, pinned_by: null,
     reply_to: quote ? quote.id : null, reply_quote: quote };
+  if (typingState.has(sender + '>' + to)) setTyping(sender, to, false);
   sendTo(to, out);
   sendTo(sender, { ...out, type: 'ack' });
   if (!userReachable(to)) {
@@ -324,7 +342,7 @@ function handleWsMessage(user, msg, socket) {
     sendTo(user, out); sendTo(peer, out);
   } else if (msg.type === 'typing') {
     const to = String(msg.to || '');
-    if (USERS[user].peers.includes(to)) sendTo(to, { type: 'typing', from: user, typing: !!msg.typing });
+    if (USERS[user].peers.includes(to)) setTyping(user, to, !!msg.typing);
   } else if (msg.type === 'seen') {
     const peer = String(msg.peer || ''), upTo = Number(msg.upToId || 0);
     if (!USERS[user].peers.includes(peer) || !upTo) return;
@@ -358,7 +376,7 @@ function attachWs(socket, user, head, jti) {
   socket.setNoDelay(true);
   let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
   let fragments = [];
-  const cleanup = () => { clients.get(user)?.delete(socket); broadcastPresence(); };
+  const cleanup = () => { clients.get(user)?.delete(socket); clearTypingFrom(user); broadcastPresence(); };
   socket.on('close', cleanup); socket.on('error', cleanup);
   socket.on('data', chunk => {
     socket._lastActivity = Date.now();
