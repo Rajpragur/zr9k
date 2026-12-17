@@ -520,3 +520,27 @@ header{display:flex;align-items:center;gap:4px;flex:none;min-width:0;min-height:
   button,#send,.reply-btn{transition:none}
   button:active,#send:not(:disabled):active,.icon-btn:active{transform:none}
 }
+
+/* v28: reactions + instagram preview card + draft tab label */
+.row.has-reactions{margin-bottom:14px}
+.reactions{position:absolute;bottom:-12px;display:flex;gap:4px;z-index:2}
+.row.me .reactions{right:8px}
+.row.them .reactions{left:8px}
+.reaction-badge{border:1px solid var(--line);background:var(--panel);color:var(--fg);
+  border-radius:999px;padding:2px 8px;font-size:14px;line-height:1.35;min-height:26px;
+  box-shadow:0 2px 8px rgba(17,17,17,.14);cursor:pointer}
+.reaction-badge.mine{border-color:var(--volt,#b6f09c);background:color-mix(in srgb,var(--volt,#b6f09c) 22%,var(--panel))}
+.msg-menu-reactions{display:flex;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line)}
+.msg-menu-reaction{border:0;background:none;font-size:26px;line-height:1;padding:6px;border-radius:999px;cursor:pointer}
+.msg-menu-reaction:active{transform:scale(1.25)}
+.msg-menu-reaction.mine{background:color-mix(in srgb,var(--fg) 10%,transparent)}
+.link-card .lc-media{position:relative}
+.link-card .lc-media img{width:100%;aspect-ratio:1.91/1;object-fit:cover;display:block;background:var(--surface-card)}
+.link-card.ig-card{width:min(320px,100%)}
+.link-card.ig-card .lc-media img{aspect-ratio:4/5}
+.link-card .lc-media-empty{aspect-ratio:4/5;display:grid;place-items:center;
+  background:linear-gradient(135deg,#833ab4,#fd1d1d 55%,#fcb045)}
+.link-card .lc-media-empty img{display:none}
+.lc-play{position:absolute;inset:0;display:grid;place-items:center;color:#fff;pointer-events:none}
+.lc-play svg{width:54px;height:54px;filter:drop-shadow(0 2px 10px rgba(0,0,0,.45))}
+.tab-preview.is-draft{color:var(--error,#d92d20);font-weight:600}

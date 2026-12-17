@@ -97,6 +97,32 @@ const preview = {}; // peer -> {text, ts} for sidebar
 const msgStore = new Map(); // id -> message (for reply quotes)
 let replyTarget = null; // Instagram-style: message being replied to
 const drafts = {}; // peer -> composer text (never carries across chats)
+// v28 draft fix: v27 saved only at the openChat() switch moment, so any
+// path that did not go through a tab tap (back button, reload, push
+// notification navigate, app kill) lost the draft or left it sitting in
+// the composer for the next chat. Now every keystroke saves the ACTIVE
+// peer's draft to memory + localStorage, switching/back/hide flush too,
+// and send clears only that peer's draft.
+let draftGuardUntil = 0; // ignore IME composition commits right after a switch
+function draftKey(peer) { return 'zr9k-draft-' + (me || '?') + '-' + peer; }
+function saveDraft(force) {
+  if (!active || (!force && Date.now() < draftGuardUntil)) return;
+  const text = composerText();
+  drafts[active] = text;
+  try {
+    if (text) localStorage.setItem(draftKey(active), text);
+    else localStorage.removeItem(draftKey(active));
+  } catch {}
+}
+function loadDraft(peer) {
+  if (drafts[peer] != null) return drafts[peer];
+  try { drafts[peer] = localStorage.getItem(draftKey(peer)) || ''; } catch { drafts[peer] = ''; }
+  return drafts[peer];
+}
+function clearDraft(peer) {
+  drafts[peer] = '';
+  try { localStorage.removeItem(draftKey(peer)); } catch {}
+}
 const historyMeta = {}; // peer -> {hasMore, nextBefore, loadingOlder}
 let e2eEnabled = false;
 for (const u of Object.keys(NAMES)) {
@@ -182,7 +208,10 @@ function renderTabs() {
     const body = document.createElement('span'); body.className = 'tab-body';
     const nm = document.createElement('span'); nm.className = 'tab-name'; nm.textContent = NAMES[p];
     const pv = document.createElement('span'); pv.className = 'tab-preview';
-    pv.textContent = preview[p]?.text || (online[p] ? 'Online' : 'Tap to chat');
+    const d = (drafts[p] ?? loadDraft(p)).trim();
+    pv.textContent = d ? 'Draft: ' + d.slice(0, 60)
+      : preview[p]?.text || (online[p] ? 'Online' : 'Tap to chat');
+    pv.classList.toggle('is-draft', !!d);
     body.append(nm, pv);
     b.append(av, body);
     if (preview[p]?.ts) { const tm = document.createElement('span'); tm.className = 'tab-time';
@@ -199,13 +228,18 @@ function renderTabs() {
 }
 function openChat(peer, focusMobile) {
   stopTyping(); hideTyping(); stickBottom = true;
-  if (active) drafts[active] = composerText(); // save even same-peer re-click
+  if (active && active !== peer) saveDraft(true); // flush outgoing peer first
   active = peer; unread[peer] = 0; cancelReply(); closeMsgMenu(); renderTabs(); renderPinned(peer); loadHistory(peer);
-  inputEl.textContent = drafts[peer] || ''; syncComposer();
+  // Restore ONLY this peer's draft; guard stops a late iOS IME/autocorrect
+  // commit of the previous chat's text landing in (and being saved as)
+  // this chat's draft.
+  draftGuardUntil = Date.now() + 350;
+  inputEl.textContent = loadDraft(peer); syncComposer();
+  document.getSelection()?.removeAllRanges();
   if (focusMobile) $('#app').classList.add('chat-open');
   if (window.innerWidth > 760) focusComposer();
 }
-$('#backBtn').onclick = () => { stopTyping(); $('#app').classList.remove('chat-open'); };
+$('#backBtn').onclick = () => { saveDraft(true); stopTyping(); $('#app').classList.remove('chat-open'); };
 function renderMessages(peer, messages, opts = {}) {
   const box = $('#messages');
   const prevScroll = box.scrollTop, prevHeight = box.scrollHeight;
@@ -346,8 +380,26 @@ async function addLinkPreview(row, url) {
       wrap.appendChild(f); row.querySelector('.row-inner').insertBefore(wrap, row.querySelector('.meta')); if (nearBottom()) scrollDown(); return;
     }
     const card = document.createElement('a');
-    card.className = 'link-card'; card.href = p.url; card.target = '_blank'; card.rel = 'noopener noreferrer';
-    if (p.image) { const img = document.createElement('img'); img.src = p.image; img.loading = 'lazy'; img.alt = ''; card.appendChild(img); }
+    card.className = 'link-card' + (p.instagram ? ' ig-card' : '');
+    card.href = p.url; card.target = '_blank'; card.rel = 'noopener noreferrer';
+    if (p.image) {
+      const media = document.createElement('div'); media.className = 'lc-media';
+      const img = document.createElement('img'); img.src = p.image; img.loading = 'lazy'; img.alt = '';
+      img.onerror = () => media.classList.add('lc-media-empty');
+      media.appendChild(img);
+      if (p.instagram) {
+        const play = document.createElement('span'); play.className = 'lc-play';
+        play.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
+        media.appendChild(play);
+      }
+      card.appendChild(media);
+    } else if (p.instagram) {
+      // IG blocked the preview fetch: still a proper card, never bare link.
+      const media = document.createElement('div'); media.className = 'lc-media lc-media-empty';
+      const play = document.createElement('span'); play.className = 'lc-play';
+      play.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
+      media.appendChild(play); card.appendChild(media);
+    }
     const body = document.createElement('div'); body.className = 'lc-body';
     const t = document.createElement('div'); t.className = 'lc-title'; t.textContent = p.title || p.domain;
     body.appendChild(t);
@@ -499,6 +551,7 @@ function addBubble(m, mine) {
   // right column until swipe-left reveals it, iMessage-style.
   const meta = document.createElement('div'); meta.className = 'meta';
   inner.appendChild(meta);
+  renderReactions(row, m.reactions || []);
   const rIcon = document.createElement('div'); rIcon.className = 'reply-icon';
   rIcon.innerHTML = REPLY_SVG; rIcon.setAttribute('aria-hidden', 'true');
   row.appendChild(rIcon);
@@ -516,7 +569,52 @@ function addBubble(m, mine) {
 }
 
 
-// ----- long-press message menu: Pin / Delete (iMessage-style) -----
+// ----- reactions (v28: were missing entirely, no UI/WS/DB) -----
+const REACTION_EMOJIS = ['\u2764\uFE0F', '\u{1F602}', '\u{1F62E}', '\u{1F622}', '\u{1F64F}', '\u{1F44D}'];
+function renderReactions(row, list) {
+  row.querySelector('.reactions')?.remove();
+  if (!list?.length) { row.classList.remove('has-reactions'); return; }
+  row.classList.add('has-reactions');
+  const box = document.createElement('div'); box.className = 'reactions';
+  const byEmoji = new Map();
+  for (const r of list) {
+    if (!byEmoji.has(r.emoji)) byEmoji.set(r.emoji, []);
+    byEmoji.get(r.emoji).push(r.user);
+  }
+  for (const [emoji, users] of byEmoji) {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'reaction-badge' + (users.includes(me) ? ' mine' : '');
+    b.textContent = emoji + (users.length > 1 ? ' ' + users.length : '');
+    b.title = users.map(u => NAMES[u] || u).join(', ');
+    b.setAttribute('aria-label', 'Reaction ' + emoji + ' from ' + b.title);
+    b.addEventListener('pointerdown', e => e.stopPropagation());
+    b.onclick = e => { e.stopPropagation(); reactTo(Number(row.dataset.id), emoji); };
+    box.appendChild(b);
+  }
+  row.querySelector('.row-inner').appendChild(box);
+}
+function applyReactions(peer, id, list) {
+  const cached = (historyCache[peer] || []).find(x => x.id === id);
+  if (cached) cached.reactions = list;
+  if (msgStore.has(id)) msgStore.get(id).reactions = list;
+  if (peer === active) {
+    const row = document.querySelector(`.row[data-id="${CSS.escape(String(id))}"]`);
+    if (row) { renderReactions(row, list); if (nearBottom()) scrollDown(); }
+  }
+}
+function reactTo(id, emoji) {
+  if (!id || !REACTION_EMOJIS.includes(emoji)) return;
+  const m = msgStore.get(id);
+  const cur = [...(m?.reactions || [])];
+  const mine = cur.findIndex(r => r.user === me);
+  if (mine >= 0 && cur[mine].emoji === emoji) cur.splice(mine, 1); // toggle off
+  else if (mine >= 0) cur[mine] = { user: me, emoji }; // replace
+  else cur.push({ user: me, emoji });
+  applyReactions(active, id, cur); // optimistic, server broadcasts truth
+  wsSendWhenReady(JSON.stringify({ type: 'react', id, emoji }));
+  if (navigator.vibrate) navigator.vibrate(8);
+}
+// ----- long-press message menu: React / Pin / Delete (iMessage-style) -----
 // Composer stays exactly where it is: opening, tapping outside, and
 // choosing an action never focus or blur the composer, so the keyboard
 // does not move. Backdrop/menu pointerdown is preventDefault-ed, which
@@ -619,6 +717,18 @@ function showMsgMenu(row, clientX, clientY) {
   msgMenuRow = row; row.classList.add('menu-target');
   const pinned = !!m.pinned_at || row.classList.contains('is-pinned');
   msgMenu.innerHTML = '';
+  const reactRow = document.createElement('div'); reactRow.className = 'msg-menu-reactions';
+  for (const emoji of REACTION_EMOJIS) {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'msg-menu-reaction' +
+      ((m.reactions || []).some(r => r.user === me && r.emoji === emoji) ? ' mine' : '');
+    b.textContent = emoji; b.setAttribute('aria-label', 'React ' + emoji);
+    b.addEventListener('pointerdown', e => e.preventDefault());
+    b.addEventListener('mousedown', e => e.preventDefault());
+    b.addEventListener('click', () => { closeMsgMenu(); reactTo(m.id, emoji); });
+    reactRow.appendChild(b);
+  }
+  msgMenu.appendChild(reactRow);
   const addItem = (label, svg, cls, fn) => {
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'msg-menu-item ' + cls;
@@ -893,6 +1003,9 @@ function connect() {
       const peer = m.sender === me ? m.recipient : m.sender;
       const known = msgStore.get(m.id) || (historyCache[peer] || []).find(x => x.id === m.id) || { id: m.id, sender: m.sender, recipient: m.recipient };
       applyPinState(peer, { ...known, pinned_at: m.pinned_at }, m.pinned);
+    } else if (m.type === 'reaction') {
+      const peer = m.sender === me ? m.recipient : m.sender;
+      applyReactions(peer, m.id, m.reactions || []);
     } else if (m.type === 'delete') {
       const peer = m.sender === me ? m.recipient : m.sender;
       removeMessageLocally(peer, m.id);
@@ -1009,7 +1122,7 @@ function focusComposer() {
 }
 function submitComposer() {
   const text = composerText().trim(); if (!text) return;
-  inputEl.textContent = ''; syncComposer();
+  inputEl.textContent = ''; clearDraft(active); syncComposer();
   stopTyping();
   sendText(text, isGifUrl(text) ? 'gif' : 'text');
   focusComposer(); // keep keyboard up for the next message
@@ -1084,6 +1197,7 @@ function showTyping(from) {
   pinIfStuck();
 }
 inputEl.addEventListener('input', () => {
+  saveDraft(); // per-peer draft, saved as you type (v28)
   syncComposer();
   if (!composerText().trim()) { stopTyping(); return; }
   if (typingPeer && typingPeer !== active) stopTyping();
@@ -1095,7 +1209,8 @@ inputEl.addEventListener('input', () => {
   clearTimeout(typingTimer);
   typingTimer = setTimeout(stopTyping, 1200);
 });
-inputEl.addEventListener('blur', stopTyping);
+inputEl.addEventListener('blur', () => { saveDraft(); stopTyping(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraft(); });
 // ----- photo/video/GIF upload with progress + optimistic placeholder -----
 function uploadFile(file) {
   stopTyping();

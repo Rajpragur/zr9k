@@ -30,3 +30,10 @@ Well inside $50 cap at any plausible pricing; exact $ unverified.
 - Terra SSRF plan: 254 in / 776 out
 - Terra error-finder gate: 3,341 in / 1,503 out
 - Sol/Astra: none this wave (Muse orchestrated/integrated)
+
+## 2026-12-17 v28 live-test fixes (drafts, IG preview, reactions)
+- Terra draft worker: 73 in / 556 out
+- Terra IG preview worker: 71 in / 677 out
+- Terra reactions worker: 51 in / 827 out
+- Terra error-finder gate: 100 in / 170 out (summary-only, no findings; self-review caught draft-guard rapid-switch flush, fixed)
+- Sol/Astra: none this wave (Muse orchestrated/integrated)

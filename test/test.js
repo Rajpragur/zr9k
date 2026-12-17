@@ -472,9 +472,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=27 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v27'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=27') && html.includes('/app.js?v=27') && html.includes('/config.js?v=27'));
+    check('cache bust: SW version + asset ?v=28 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v28'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=28') && html.includes('/app.js?v=28') && html.includes('/config.js?v=28'));
     check('v24 composer cut: standalone height exactly 100%/100dvh, NO safe-area-top added to any height (v22/v23 overshot ~59px, composer/footer sliver)',
       css.includes('@media(display-mode:standalone)') &&
       css.includes('body,#login,#app{height:100%;height:100dvh}') &&
@@ -501,7 +501,7 @@ function wsClient(cookie) {
       !appJs.includes('el.clientHeight < 260'));
     check('v20 typing: stop on send/blur/switch/hide/empty, false to original peer',
       appJs.includes('function stopTyping()') && appJs.includes('typingPeer') &&
-      appJs.includes("inputEl.addEventListener('blur', stopTyping)") &&
+      appJs.includes("inputEl.addEventListener('blur', () => { saveDraft(); stopTyping(); })") &&
       appJs.includes('if (!composerText().trim()) { stopTyping(); return; }'));
     check('v20 typing: receiver + server expiry 4s, clear on message/disconnect',
       appJs.includes('typingHideTimer = setTimeout(hideTyping, 4000)') &&
@@ -591,6 +591,51 @@ function wsClient(cookie) {
       html.includes('id="pinnedBar"') && html.includes('id="pinnedUnpin"') &&
       appJs.includes('renderPinned') && appJs.includes('jumpToOriginal(m.id)') &&
       appJs.includes('if (e.target === msgMenuBackdrop) closeMsgMenu()'));
+
+    // --- v28 reactions: toggle, replace, isolation, history ---
+    rajWs.send({ type: 'send', to: 'manya', clientId: 'react1', text: 'react to me' });
+    const reactMsg = await manyaWs.waitFor('message', 3000, m => m.clientId === 'react1');
+    await rajWs.waitFor('ack', 3000, m => m.clientId === 'react1');
+    manyaWs.send({ type: 'react', id: reactMsg.id, emoji: '\u2764\uFE0F' });
+    const reactEv = await rajWs.waitFor('reaction', 3000, m => m.id === reactMsg.id);
+    check('reaction syncs to peer', reactEv.by === 'manya' &&
+      reactEv.reactions.length === 1 && reactEv.reactions[0].user === 'manya');
+    rajWs.send({ type: 'react', id: reactMsg.id, emoji: '\u2764\uFE0F' });
+    const reactEv2 = await manyaWs.waitFor('reaction', 3000,
+      m => m.id === reactMsg.id && m.reactions.length === 2);
+    check('both users can react same emoji', reactEv2.reactions.length === 2);
+    manyaWs.send({ type: 'react', id: reactMsg.id, emoji: '\u{1F602}' });
+    const reactEv3 = await rajWs.waitFor('reaction', 3000,
+      m => m.id === reactMsg.id && m.by === 'manya' && m.reactions.some(x => x.user === 'manya' && x.emoji === '\u{1F602}'));
+    check('different emoji replaces own reaction (one per user)',
+      reactEv3.reactions.filter(x => x.user === 'manya').length === 1 && reactEv3.reactions.length === 2);
+    manyaWs.send({ type: 'react', id: reactMsg.id, emoji: '\u{1F602}' });
+    const reactEv4 = await rajWs.waitFor('reaction', 3000,
+      m => m.id === reactMsg.id && m.by === 'manya' && !m.reactions.some(x => x.user === 'manya'));
+    check('same emoji again toggles off', reactEv4.reactions.length === 1);
+    prakharWs.send({ type: 'react', id: reactMsg.id, emoji: '\u{1F44D}' });
+    manyaWs.send({ type: 'react', id: reactMsg.id, emoji: 'not-an-emoji' });
+    await wait(350);
+    check('third user + invalid emoji reactions dropped',
+      !rajWs.msgs.some(m => m.type === 'reaction' && m.by === 'prakhar') &&
+      !rajWs.msgs.some(m => m.type === 'reaction' && m.reactions?.some(x => x.emoji === 'not-an-emoji')));
+    const histReact = await (await fetch(BASE + '/api/history?peer=manya', { headers: { Cookie: raj.cookie } })).json();
+    check('history carries reactions', histReact.messages.find(m => m.id === reactMsg.id)?.reactions?.length === 1);
+    check('reaction UI: menu emoji row + badge + WS handler',
+      appJs.includes('msg-menu-reactions') && appJs.includes('function reactTo') &&
+      appJs.includes("m.type === 'reaction'") && css.includes('.reaction-badge'));
+    // --- v28 drafts + instagram preview (static + fallback shape) ---
+    check('draft v28: save on input/back/hide, per me+peer localStorage, clear on send',
+      appJs.includes("draftKey(peer)") && appJs.includes('localStorage.setItem(draftKey(active), text)') &&
+      appJs.includes("$('#backBtn').onclick = () => { saveDraft(true);") &&
+      appJs.includes('clearDraft(active)') && appJs.includes('draftGuardUntil') &&
+      appJs.includes("'Draft: '"));
+    check('instagram preview: reel/p parse, crawler UA, embed fallback, graceful card',
+      serverJs.includes('function instagramInfo') && serverJs.includes('facebookexternalhit/1.1') &&
+      serverJs.includes('/embed/') && serverJs.includes("'Instagram reel'") &&
+      appJs.includes('ig-card') && appJs.includes('lc-play') && css.includes('.link-card.ig-card'));
+    check('link preview entities: numeric/hex decoded (IG og:title)',
+      serverJs.includes('fromCodePoint(parseInt(h, 16))'));
 
     // --- push subscription API + offline message push attempt ---
     const pushKeyRes = await fetch(BASE + '/api/push/key', { headers: { Cookie: manya.cookie } });
@@ -752,7 +797,7 @@ function wsClient(cookie) {
     check('client P0: wsSendWhenReady queue for pin/delete',
       appJs.includes('function wsSendWhenReady') && appJs.includes('while (wsQueue.length)'));
     check('client P0: drafts per peer, seen guards, outbox no silent loss',
-      appJs.includes('drafts[active] = composerText()') &&
+      appJs.includes('function saveDraft(force)') && appJs.includes('saveDraft(); // per-peer draft') &&
       appJs.includes('if (peer !== active) return; // never mark') &&
       appJs.includes('if (m.by !== active)') &&
       appJs.includes('never slice-drop oldest silently'));
