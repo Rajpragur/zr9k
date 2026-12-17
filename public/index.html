@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Raj Chat">
-<link rel="stylesheet" href="/styles.css?v=18">
+<link rel="stylesheet" href="/styles.css?v=19">
 </head><body>
 <section id="login">
   <div class="login-card">
@@ -45,7 +45,7 @@
     <main id="messages"></main>
     <div id="typing" hidden></div>
     <div id="gifPicker" hidden>
-      <div class="gif-head"><input id="gifSearch" placeholder="Search GIFs" autocomplete="off"><button id="gifClose">✕</button></div>
+      <div class="gif-head"><input id="gifSearch" placeholder="Search GIFs" autocomplete="off" disabled tabindex="-1"><button id="gifClose">✕</button></div>
       <div id="gifMsg"></div><div id="gifGrid"></div>
       <div class="gif-credit">Powered by GIPHY</div>
     </div>
@@ -59,9 +59,9 @@
     </div>
     <div id="composer">
       <button type="button" id="attachBtn" class="icon-btn" title="Photo or video">＋</button>
-      <input id="fileInput" type="file" accept="image/*,video/mp4,video/webm,video/quicktime" hidden>
+      <input id="fileInput" type="file" disabled tabindex="-1" accept="image/*,video/mp4,video/webm,video/quicktime" hidden>
       <button type="button" id="gifBtn" class="gif-btn" title="GIF">GIF</button>
-      <div id="input" class="is-empty" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message" data-placeholder="Message" enterkeyhint="enter" autocapitalize="sentences" autocorrect="on" spellcheck="true"></div>
+      <div id="input" class="is-empty" contenteditable="plaintext-only" aria-label="Message" data-placeholder="Message" autocapitalize="sentences" autocorrect="on" spellcheck="true"></div>
       <button type="button" id="send" aria-label="Send" disabled>↑</button>
     </div>
   </div>
@@ -70,9 +70,9 @@
   <div class="pw-card" role="dialog" aria-modal="true" aria-labelledby="pwTitle">
     <h2 id="pwTitle">Change password</h2>
     <p class="pw-sub">Other devices will be signed out.</p>
-    <input id="pwCurrent" type="password" placeholder="Current password" autocomplete="current-password" enterkeyhint="next">
-    <input id="pwNew" type="password" placeholder="New password (8+ characters)" autocomplete="new-password" enterkeyhint="next">
-    <input id="pwConfirm" type="password" placeholder="Confirm new password" autocomplete="new-password" enterkeyhint="go">
+    <input id="pwCurrent" type="password" disabled tabindex="-1" placeholder="Current password" autocomplete="current-password" enterkeyhint="next">
+    <input id="pwNew" type="password" disabled tabindex="-1" placeholder="New password (8+ characters)" autocomplete="new-password" enterkeyhint="next">
+    <input id="pwConfirm" type="password" disabled tabindex="-1" placeholder="Confirm new password" autocomplete="new-password" enterkeyhint="go">
     <div id="pwMsg" role="status"></div>
     <div class="pw-actions">
       <button id="pwCancel" type="button">Cancel</button>
@@ -93,6 +93,6 @@
     <button id="endBtn" class="call-btn end" title="End call" aria-label="End call"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></button>
   </div>
 </div>
-<script src="/config.js?v=18"></script>
-<script src="/app.js?v=18"></script>
+<script src="/config.js?v=19"></script>
+<script src="/app.js?v=19"></script>
 </body></html>

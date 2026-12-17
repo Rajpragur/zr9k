@@ -377,11 +377,11 @@ function wsClient(cookie) {
     check('touch: manipulation, no tap highlight, active states',
       css.includes('touch-action:manipulation') && css.includes('-webkit-tap-highlight-color:transparent') &&
       css.includes('button:active'));
-    check('composer contenteditable (no form control -> no iOS accessory bar)',
-      html.includes('contenteditable="true"') && html.includes('role="textbox"') &&
-      html.includes('aria-multiline="true"') && !html.includes('<textarea') &&
-      html.includes('<div id="composer">') && !html.includes('<form') &&
-      html.includes('<button type="button" id="send"'));
+    check('composer sole text field v19 (accessory bar best attempt)',
+      html.includes('contenteditable="plaintext-only"') && !html.includes('role="textbox"') &&
+      !html.includes('id="input" class="is-empty" contenteditable="plaintext-only" aria-label="Message" data-placeholder="Message" enterkeyhint') && !html.includes('<textarea') && !html.includes('<form') &&
+      html.includes('id="gifSearch" placeholder="Search GIFs" autocomplete="off" disabled tabindex="-1"') &&
+      appJs.includes("$('#login').remove()") && appJs.includes('function setField'));
     check('composer placeholder + auto-grow cap + send disabled state',
       html.includes('data-placeholder="Message"') &&
       css.includes('#input.is-empty::before{content:attr(data-placeholder)') &&
@@ -395,7 +395,7 @@ function wsClient(cookie) {
     check('composer Enter: desktop sends, phone newline, IME composition safe',
       appJs.includes("e.key === 'Enter' && !e.shiftKey && !e.isComposing") &&
       appJs.includes('window.innerWidth > 760') &&
-      appJs.includes("inputEl.enterKeyHint = window.innerWidth > 760 ? 'send' : 'enter'"));
+      !appJs.includes('enterKeyHint'));
     check('composer send click + keyboard stays up (mousedown no blur, refocus)',
       appJs.includes("$('#send').addEventListener('click', submitComposer)") &&
       appJs.includes("$('#send').addEventListener('mousedown'") &&
@@ -445,9 +445,9 @@ function wsClient(cookie) {
       !css.includes('padding-bottom:calc(8px + env(safe-area-inset-bottom))') &&
       !css.includes('padding-bottom:calc(6px + env(safe-area-inset-bottom))'));
     const swJs = await (await fetch(BASE + '/sw.js')).text();
-    check('cache bust: SW version + asset ?v=18 so phone gets new CSS/JS',
-      swJs.includes("VERSION = 'zr9k-v18'") && swJs.includes('skipWaiting') &&
-      html.includes('/styles.css?v=18') && html.includes('/app.js?v=18') && html.includes('/config.js?v=18'));
+    check('cache bust: SW version + asset ?v=19 so phone gets new CSS/JS',
+      swJs.includes("VERSION = 'zr9k-v19'") && swJs.includes('skipWaiting') &&
+      html.includes('/styles.css?v=19') && html.includes('/app.js?v=19') && html.includes('/config.js?v=19'));
     check('push frontend: banner + permission + subscribe flow + SW handlers',
       html.includes('id="pushBanner"') && html.includes('id="pushBtn"') &&
       appJs.includes('Notification.requestPermission()') &&
@@ -570,10 +570,10 @@ function wsClient(cookie) {
     check('attach kb-open: blur + suppress kb-open + delayed picker (no midway sheet)',
       appJs.includes('kbSuppressed = true') && appJs.includes('document.activeElement?.blur()') &&
       appJs.includes("classList.remove('kb-open')") &&
-      appJs.includes("setTimeout(() => { syncAppHeight(); $('#fileInput').click(); }, 340)") &&
+      appJs.includes("setTimeout(() => { syncAppHeight(); openFilePicker(); }, 340)") &&
       appJs.includes("!kbSuppressed && maxAppH - h > 140"));
     check('attach return: change/cancel/focus reset layout, composer back at bottom',
-      appJs.includes("addEventListener('cancel', resetAfterPicker)") &&
+      appJs.includes("setField('#fileInput',false); resetAfterPicker()") &&
       appJs.includes('function resetAfterPicker()') &&
       appJs.includes("window.addEventListener('focus'") &&
       appJs.includes("e.target.id !== 'fileInput'"));

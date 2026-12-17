@@ -106,7 +106,11 @@ $('#loginBtn').onclick = login;
 $('#password').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
 $('#logout').onclick = async () => { await fetch(api('/api/logout'), { method: 'POST', credentials: 'include' }); location.reload(); };
 // ----- Change password (own account only; server verifies current) -----
+// iOS accessory bar: keep composer the ONLY enabled text field in DOM.
+// Other inputs disabled+tabindex=-1 except while their own UI is open.
+function setField(id,on){const el=$(id); if(el){el.disabled=!on; el.tabIndex=on?0:-1;}}
 function closePw() {
+  for(const id of ['#pwCurrent','#pwNew','#pwConfirm']) setField(id,false);
   $('#pwOverlay').hidden = true;
   $('#pwCurrent').value = $('#pwNew').value = $('#pwConfirm').value = '';
   $('#pwMsg').textContent = ''; $('#pwMsg').className = '';
@@ -114,7 +118,7 @@ function closePw() {
   $('#pwCancel').textContent = 'Cancel';
   $('#pwSave').onclick = changePassword; // reset after a successful change
 }
-$('#changePwBtn').onclick = () => { closePw(); $('#pwOverlay').hidden = false; $('#pwCurrent').focus(); };
+$('#changePwBtn').onclick = () => { closePw(); for(const id of ['#pwCurrent','#pwNew','#pwConfirm']) setField(id,true); $('#pwOverlay').hidden = false; $('#pwCurrent').focus(); };
 $('#pwCancel').onclick = closePw;
 $('#pwOverlay').addEventListener('click', e => { if (e.target === $('#pwOverlay')) closePw(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#pwOverlay').hidden) closePw(); });
@@ -148,7 +152,7 @@ function start(info) {
   const wanted = new URLSearchParams(location.search).get('peer');
   active = peers.includes(wanted) ? wanted : peers[0];
   if (info.iceServers) iceServers = info.iceServers;
-  $('#login').hidden = true; $('#app').hidden = false;
+  $('#login').hidden = true; $('#app').hidden = false; setField('#password',false); $('#login').remove();
   renderTabs(); connect(); openChat(active, false); initPush();
 }
 function renderTabs() {
@@ -893,12 +897,7 @@ $('#send').addEventListener('click', submitComposer);
 // Keep focus (and the iOS keyboard) on the composer when tapping Send:
 // mousedown preventDefault stops the blur, click still fires.
 $('#send').addEventListener('mousedown', e => { if (!$('#send').disabled) e.preventDefault(); });
-function syncEnterKeyHint() {
-  // Desktop Enter sends; phone Enter is a newline, so label it honestly.
-  inputEl.enterKeyHint = window.innerWidth > 760 ? 'send' : 'enter';
-}
-syncEnterKeyHint();
-window.addEventListener('resize', syncEnterKeyHint);
+// No enterkeyhint/role on composer: form semantics may invite iOS accessory bar.
 inputEl.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && ['b', 'i', 'u'].includes(e.key.toLowerCase()))
     e.preventDefault(); // no rich-text formatting in a chat composer
@@ -993,22 +992,23 @@ function resetAfterPicker() {
   kbSuppressed = false; attachPending = false;
   syncAppHeight(); setTimeout(syncAppHeight, 60); setTimeout(syncAppHeight, 320);
 }
+function openFilePicker(){ setField('#fileInput',true); $('#fileInput').click(); }
 $('#attachBtn').onclick = () => {
   if (attachPending) return;
   const kbOpen = document.documentElement.classList.contains('kb-open') ||
     ['input', 'gifSearch'].includes(document.activeElement?.id);
-  if (!kbOpen) { $('#fileInput').click(); return; }
+  if (!kbOpen) { openFilePicker(); return; }
   attachPending = true;
   kbSuppressed = true;
   document.activeElement?.blur();
   document.documentElement.classList.remove('kb-open');
   syncAppHeight();
-  setTimeout(() => { syncAppHeight(); $('#fileInput').click(); }, 340);
+  setTimeout(() => { syncAppHeight(); openFilePicker(); }, 340);
   // Safety: if no change/cancel/focus ever arrives, don't stay suppressed.
   setTimeout(() => { if (attachPending) resetAfterPicker(); }, 60000);
 };
-$('#fileInput').addEventListener('change', e => { resetAfterPicker(); for (const f of e.target.files) uploadFile(f); e.target.value = ''; });
-$('#fileInput').addEventListener('cancel', resetAfterPicker);
+$('#fileInput').addEventListener('change', e => { setField('#fileInput',false); resetAfterPicker(); for (const f of e.target.files) uploadFile(f); e.target.value = ''; });
+$('#fileInput').addEventListener('cancel', () => { setField('#fileInput',false); resetAfterPicker(); });
 // Picker dismissed without change/cancel (older iOS): returning focus /
 // visibility means we're back -- composer must settle at the bottom.
 window.addEventListener('focus', () => { if (kbSuppressed) resetAfterPicker(); });
@@ -1044,16 +1044,16 @@ async function loadGifs(q) {
     for (const g of data.gifs) {
       const img = document.createElement('img');
       img.src = g.preview || g.url; img.alt = g.title; img.loading = 'lazy';
-      img.onclick = () => { $('#gifPicker').hidden = true; sendText(g.url, 'gif'); };
+      img.onclick = () => { $('#gifPicker').hidden = true; setField('#gifSearch',false); sendText(g.url, 'gif'); };
       $('#gifGrid').appendChild(img);
     }
   } catch { $('#gifMsg').textContent = 'GIFs unavailable'; }
 }
 $('#gifBtn').onclick = () => {
-  const p = $('#gifPicker'); p.hidden = !p.hidden;
+  const p = $('#gifPicker'); p.hidden = !p.hidden; setField('#gifSearch',!p.hidden);
   if (!p.hidden) { loadGifs(''); $('#gifSearch').focus(); }
 };
-$('#gifClose').onclick = () => { $('#gifPicker').hidden = true; };
+$('#gifClose').onclick = () => { $('#gifPicker').hidden = true; setField('#gifSearch',false); };
 $('#gifSearch').addEventListener('input', e => {
   clearTimeout(gifTimer);
   gifTimer = setTimeout(() => loadGifs(e.target.value.trim()), 350);
