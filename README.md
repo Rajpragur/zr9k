@@ -13,7 +13,7 @@ Private means access-controlled, not end-to-end encrypted: messages and media ar
 | Frontend | ~107 KB, no build step |
 | Message acknowledgment | ~40 ms median, measured on a phone in India against the Mumbai backend |
 | Upload limits | 15 MB for photos/GIFs; 100 MB for video by default |
-| Tests | 168 checks |
+| Tests | 204 checks |
 
 ## Architecture
 
@@ -150,7 +150,7 @@ For optional Web Push, run `node scripts/gen-vapid.js` and configure the VAPID v
 npm test
 ```
 
-This runs `node test/test.js`: **168 checks** using throwaway passwords and a temporary database. Coverage includes authentication, conversation isolation, media permissions, SSRF protection, call signaling, the GIF no-key fallback, and outbox idempotency.
+This runs `node test/test.js`: **204 checks** using throwaway passwords and a temporary database. Coverage includes authentication, conversation isolation, media permissions, SSRF protection, call signaling, the GIF no-key fallback, and outbox idempotency.
 
 ## Deployment
 
